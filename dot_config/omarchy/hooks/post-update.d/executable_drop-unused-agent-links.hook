@@ -1,0 +1,28 @@
+#!/bin/bash
+
+# Omarchy links its skills into every agent harness it supports, which brings
+# ~/.claude, ~/.codex, ~/.pi, ~/.hermes and ~/.gemini back on every update even
+# though only opencode is used here. ~/.agents/skills stays: it is the shared
+# directory opencode reads. Everything else goes, link by link, so a harness
+# dir holding your own files keeps them.
+
+set -euo pipefail
+
+for dir in \
+  "$HOME/.claude/skills" \
+  "$HOME/.codex/skills" \
+  "$HOME/.pi/agent/skills" \
+  "$HOME/.hermes/skills" \
+  "$HOME/.gemini/config/skills"; do
+  [[ -d $dir ]] || continue
+  for link in "$dir"/*; do
+    [[ -L $link ]] || continue
+    target=$(readlink "$link")
+    [[ $target == */default/agents/skills/* ]] || continue
+    rm "$link"
+  done
+  # Drop the now-empty directory chain, stopping at the first non-empty parent.
+  while [[ $dir != "$HOME" ]] && rmdir "$dir" 2>/dev/null; do
+    dir=$(dirname "$dir")
+  done
+done
