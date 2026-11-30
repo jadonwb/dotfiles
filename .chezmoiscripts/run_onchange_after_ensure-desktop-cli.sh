@@ -34,7 +34,7 @@ if ! command -v desktop >/dev/null 2>&1 && [[ ! -e $HOME/.local/bin/desktop ]]; 
   if [[ -f "$HOME/c/desktop-cli/pyproject.toml" ]]; then
     src=(-e "$HOME/c/desktop-cli")
   else
-    src=("git+https://github.com/jadonwb/desktop-cli.git")
+    src=("git+ssh://git@github.com/jadonwb/desktop-cli.git")
   fi
   if ! "$uv" tool install --python "$python_bin" "${src[@]}"; then
     echo "desktop-cli: uv tool install failed; continuing without it" >&2
