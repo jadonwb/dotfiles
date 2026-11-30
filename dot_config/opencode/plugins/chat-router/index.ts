@@ -1,5 +1,7 @@
-// Auto-route top-level `chat` sessions across complexity tiers (quick, standard,
-// deep) before each turn using OpenCode's native decision model API.
+// Auto-route new top-level `chat` sessions on their first user message across
+// complexity tiers (quick, standard, deep) using OpenCode's native decision
+// model API, then keep the chosen model for the rest of the thread to preserve
+// KV prompt caches and conversational consistency.
 import {
   ChatRouter,
   DEFAULT_CLASSIFIER,
@@ -12,6 +14,7 @@ import {
 
 const CONFIG_KEY = "config"
 const PINS_KEY = "pinnedSessions"
+const ROUTES_KEY = "routedSessions"
 const CLASSIFY_TIMEOUT_MS = 5000
 
 type StoredConfig = {
@@ -55,13 +58,10 @@ function sameModel(a: ModelRef | undefined, b: ModelRef): boolean {
   return a.providerID === b.providerID && a.id === b.id && av === bv
 }
 
-function isTrivialAck(text: string): boolean {
-  const trimmed = text.trim()
-  if (trimmed.length === 0 || trimmed.length > 24) return false
-  if (trimmed.includes("?")) return false
-  return /^(ok(ay)?|thanks?( you)?|thx|got it|cool|nice|great|sure|yes|yeah|yep|no|nope|continue|go on|sounds good)[.!]*$/i.test(
-    trimmed,
-  )
+function hasPriorTurns(session: any): boolean {
+  const tokens = session?.tokens
+  if (!tokens || typeof tokens !== "object") return false
+  return Number(tokens.input ?? 0) > 0 || Number(tokens.output ?? 0) > 0
 }
 
 export default {
@@ -78,6 +78,13 @@ export default {
       const value = await ctx.storage.get(PINS_KEY)
       return typeof value === "object" && value !== null && !Array.isArray(value)
         ? (value as Record<string, boolean>)
+        : {}
+    }
+
+    const loadRoutes = async (): Promise<Record<string, RouteRecord>> => {
+      const value = await ctx.storage.get(ROUTES_KEY)
+      return typeof value === "object" && value !== null && !Array.isArray(value)
+        ? (value as Record<string, RouteRecord>)
         : {}
     }
 
@@ -101,7 +108,6 @@ export default {
       }
     }
 
-    const lastRoutes = new Map<string, RouteRecord>()
     let modelsWarmed = false
 
     const warmDecisionModels = async () => {
@@ -120,16 +126,13 @@ export default {
 
     const classify = async (
       text: string,
-      previousTier: Tier | undefined,
       classifierRef: string,
     ): Promise<{ tier: Tier; confidence: number | null } | undefined> => {
       await warmDecisionModels()
       const candidates = [classifierRef]
       if (classifierRef !== FALLBACK_CLASSIFIER) candidates.push(FALLBACK_CLASSIFIER)
 
-      const promptInput = previousTier
-        ? `Previous turn tier: ${previousTier}\n\nUser message:\n${text}`
-        : `User message:\n${text}`
+      const promptInput = `User message:\n${text}`
 
       for (const ref of candidates) {
         const model = parseModelRef(ref)
@@ -196,18 +199,18 @@ export default {
       if (session.parentID) return
       if (session.agent !== "chat") return
 
-      const pins = await loadPins()
+      const [pins, routes] = await Promise.all([loadPins(), loadRoutes()])
       if (pins[sessionID]) return
+
+      // Route only on the opening message of a chat session so follow-ups keep
+      // the same model, preserve KV prompt caches, and avoid classifier latency.
+      if (routes[sessionID] || hasPriorTurns(session)) return
 
       const text = typeof event?.prompt?.text === "string" ? event.prompt.text.trim() : ""
       if (!text) return
 
-      // Preserve prompt cache and skip classifier latency for short acknowledgements
-      // once the session already has a routed model.
-      if (isTrivialAck(text) && lastRoutes.has(sessionID)) return
-
       const { tiers, classifier } = await resolvedTiers()
-      const decision = await classify(text, lastRoutes.get(sessionID)?.tier, classifier)
+      const decision = await classify(text, classifier)
       if (!decision) return
 
       const targetRef = tiers[decision.tier]
@@ -224,11 +227,15 @@ export default {
         }
       }
 
-      lastRoutes.set(sessionID, {
-        tier: decision.tier,
-        model: targetRef,
-        confidence: decision.confidence,
-      })
+      const nextRoutes: Record<string, RouteRecord> = {
+        ...routes,
+        [sessionID]: {
+          tier: decision.tier,
+          model: targetRef,
+          confidence: decision.confidence,
+        },
+      }
+      await ctx.storage.set(ROUTES_KEY, nextRoutes)
     })
 
     const rpc = await ctx.rpc.register(ChatRouter, {
@@ -250,8 +257,8 @@ export default {
         return {}
       },
       getSessionState: async (input: { sessionID: string }) => {
-        const pins = await loadPins()
-        const route = lastRoutes.get(input.sessionID)
+        const [pins, routes] = await Promise.all([loadPins(), loadRoutes()])
+        const route = routes[input.sessionID]
         return {
           pinned: Boolean(pins[input.sessionID]),
           lastTier: route?.tier ?? null,

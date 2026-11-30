@@ -21,14 +21,13 @@ if [[ -z $uv ]]; then
   exit 0
 fi
 
-repo="$HOME/c/personal-memory"
-if [[ ! -f "$repo/pyproject.toml" ]]; then
-  echo "personal-memory: $repo not found; skipping install" >&2
-  exit 0
-fi
-
 if ! command -v personal-memory >/dev/null 2>&1 && [[ ! -e $HOME/.local/bin/personal-memory ]]; then
-  if ! "$uv" tool install --python 3.13 -e "$repo"; then
+  if [[ -f "$HOME/c/personal-memory/pyproject.toml" ]]; then
+    src=(-e "$HOME/c/personal-memory")
+  else
+    src=("git+ssh://git@github.com/jadonwb/personal-memory.git")
+  fi
+  if ! "$uv" tool install --python 3.13 "${src[@]}"; then
     echo "personal-memory: uv tool install failed; continuing without it" >&2
   fi
 fi

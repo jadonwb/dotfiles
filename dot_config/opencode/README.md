@@ -38,12 +38,14 @@ anti-slop guidance live in `AGENTS.md`.
   - **Tier 2 (raw episodic archive):** `past-conversations` queries
     `~/.local/share/opencode/opencode.db` for verbatim project decisions and
     subagent transcripts. Keep project decisions in the repository.
-- **`chat-router` plugin:** hooks `ctx.session.hook("prompt", ...)` on top-level
-  `chat` sessions and classifies each message with OpenCode's native decision
-  model (`opencode-go/gemini-decision-1`, fallback `opencode-go/gpt-6-luna-decision`) across
-  `quick`, `standard`, and `deep` tiers, calling `ctx.session.switchModel(...)`
-  before execution. Use `/chat-models` to configure tier/classifier models and
-  `/chat-pin` to lock or unlock auto-routing for the current session.
+- **`chat-router` plugin:** hooks `ctx.session.hook("prompt", ...)` on new
+  top-level `chat` sessions and classifies the opening message with OpenCode's
+  native decision model (`opencode-go/gemini-decision-1`, fallback
+  `opencode-go/gpt-6-luna-decision`) across `quick`, `standard`, and `deep`
+  tiers, calling `ctx.session.switchModel(...)` before execution and keeping
+  that model for follow-ups to preserve KV prompt caches. Use `/chat-models` to
+  configure tier/classifier models and `/chat-pin` to disable turn-1 routing on
+  a session.
 - `opencode.jsonc` configures MCP servers (`pdf`, `browse`, `memory`), plugins,
   and background compaction. `cli.json` holds terminal preferences. The Neovim
   bridge provides editor control and transcript access for connected sessions.
