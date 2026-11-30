@@ -7,15 +7,33 @@ focus.
 
 ## Keys
 
+Global and scroll (`alt+*`) keybinds can be overridden under `options.keys` in `cli.json` (set any value to `false` to disable):
+
+```json
+{
+  "package": "./plugins/worklog-panel",
+  "options": {
+    "keys": {
+      "toggle": "alt+w",
+      "focus": "alt+f",
+      "resetWidth": "alt+0",
+      "scrollUp": "alt+k",
+      "scrollDown": "alt+j"
+    }
+  }
+}
+```
+
 | Key | Action |
 | --- | --- |
-| `alt+w` | Open or close the work log |
-| `alt+f` | Toggle focus on the work log panel |
-| `alt+0` | Reset the panel width to its default |
+| `alt+w` (`toggle`) | Open or close the work log |
+| `alt+f` (`focus`) | Toggle focus on the work log panel |
+| `alt+0` (`resetWidth`) | Reset the panel width to its default |
 | `/worklog` (alias `/wl`) | Same toggle from the prompt |
 | `j`/`k`, arrows | Move the selection |
-| `alt+j`/`alt+k` | Scroll the view without moving the selection or closing detail |
+| `alt+j`/`alt+k` (`scrollDown`/`scrollUp`) | Scroll the view without moving the selection or closing detail |
 | `enter` | Open or close the selected item's detail |
+| `space` | Expand or collapse shell output |
 | `pageup`/`pagedown`, `ctrl+u`/`ctrl+d` | Move by a page |
 | `g`/`home`, `shift+g`/`end` | Jump to the first or last item |
 | `[` / `]` | Jump to the previous or next work batch |

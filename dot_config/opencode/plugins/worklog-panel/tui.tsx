@@ -13,7 +13,17 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 
 const PANEL = "jadon.worklog"
-const TOGGLE_KEY = "alt+w"
+
+// Global and scroll keybinds that can be overridden in cli.json via options.keys.
+// Panel-local keys (j/k, enter, space, g/G, [/], t, f, esc/q, backspace) stay fixed.
+const DEFAULT_KEYS = {
+  toggle: "alt+w",
+  focus: "alt+f",
+  resetWidth: "alt+0",
+  scrollUp: "alt+k",
+  scrollDown: "alt+j",
+} as const
+type ConfigurableKeys = Record<keyof typeof DEFAULT_KEYS, string | false>
 type ToolGroup = "commands" | "edits" | "explored" | "subagents" | "thoughts" | "execute" | "other"
 const GROUPS: readonly { id: ToolGroup; label: string }[] = [
   { id: "commands", label: "Commands" },
@@ -55,8 +65,7 @@ type WorkItem = {
   output: string
   error?: string
   time: { created?: number; ran?: number; completed?: number }
-  part?: SessionMessageAssistantTool
-  message?: SessionMessageAssistant
+  messageTime?: { created?: number; completed?: number }
   call?: ExecuteCall
   turn: string
   thought?: { text: string }
@@ -105,6 +114,20 @@ export default Plugin.define({
   setup(context) {
     const theme = context.theme
     const [panelFocused, setPanelFocused] = createSignal(false)
+    let focusPanelAction: (() => void) | undefined
+    let focusTimer: ReturnType<typeof setTimeout> | undefined
+
+    const overrides = (context.options.keys ?? {}) as Record<string, string | false>
+    const resolveKey = (name: keyof typeof DEFAULT_KEYS): string | false =>
+      overrides[name] !== undefined ? overrides[name] : DEFAULT_KEYS[name]
+    const keys: ConfigurableKeys = {
+      toggle: resolveKey("toggle"),
+      focus: resolveKey("focus"),
+      resetWidth: resolveKey("resetWidth"),
+      scrollUp: resolveKey("scrollUp"),
+      scrollDown: resolveKey("scrollDown"),
+    }
+
     const resetPanelWidth = () => {
       const root = process.env.XDG_STATE_HOME ?? `${homedir()}/.local/state`
       const file = `${root}/opencode/${context.app.channel}/tui/layout.json`
@@ -119,7 +142,9 @@ export default Plugin.define({
       }
     }
     const focusSession = () => {
-      setTimeout(() => {
+      if (focusTimer) clearTimeout(focusTimer)
+      focusTimer = setTimeout(() => {
+        focusTimer = undefined
         setPanelFocused(false)
         try {
           context.keymap.dispatch("pane.focus.left")
@@ -151,7 +176,7 @@ export default Plugin.define({
           id: "session.worklog.toggle",
           title: "Toggle work log panel",
           group: "Session",
-          bind: TOGGLE_KEY,
+          bind: keys.toggle,
           palette: true,
           slash: { name: "worklog", aliases: ["wl"] },
           run: () => {
@@ -171,7 +196,7 @@ export default Plugin.define({
           id: "session.worklog.resetwidth",
           title: "Reset panel width to default",
           group: "Session",
-          bind: "alt+0",
+          bind: keys.resetWidth,
           palette: true,
           enabled: () => context.ui.panel.current()?.name === PANEL,
           run: resetPanelWidth,
@@ -180,12 +205,16 @@ export default Plugin.define({
           id: "session.worklog.focus",
           title: "Toggle work log focus",
           group: "Session",
-          bind: "alt+f",
+          bind: keys.focus,
           palette: true,
           enabled: () => context.ui.panel.current()?.name === PANEL,
           run: () => {
             if (panelFocused()) {
               focusSession()
+              return
+            }
+            if (focusPanelAction) {
+              focusPanelAction()
               return
             }
             try {
@@ -207,13 +236,18 @@ export default Plugin.define({
             panel={panel}
             syntax={syntax}
             theme={theme}
+            keys={keys}
             onFocus={setPanelFocused}
+            onReady={(focus) => (focusPanelAction = focus)}
           />
         </Show>
       ),
     })
 
-    return () => syntax.destroy()
+    return () => {
+      if (focusTimer) clearTimeout(focusTimer)
+      syntax.destroy()
+    }
   },
 })
 
@@ -222,7 +256,9 @@ function WorklogPanel(props: {
   panel: PanelInput
   syntax: SyntaxStyle
   theme: Context["theme"]
+  keys: ConfigurableKeys
   onFocus: (focused: boolean) => void
+  onReady: (focus: (() => void) | undefined) => void
 }) {
   const theme = props.theme
   const focused = () => props.panel.focused
@@ -231,6 +267,8 @@ function WorklogPanel(props: {
   const dim = () => (focused() ? undefined : TextAttributes.DIM)
 
   createEffect(() => props.onFocus(props.panel.focused))
+  onMount(() => props.onReady(props.panel.focus))
+  onCleanup(() => props.onReady(undefined))
 
   const [path, setPath] = createSignal<WorkView[]>([{ sessionID: props.panel.sessionID }])
   const activeView = () => path().at(-1)!
@@ -261,13 +299,13 @@ function WorklogPanel(props: {
     else next.add(id)
     setGroups([...next])
   }
+  const [filterOpen, setFilterOpen] = createSignal(false)
   const openFilter = () => {
-    props.context.ui.dialog.set({ size: "small", centered: true })
+    setFilterOpen(true)
     props.context.ui.dialog.show(
       () => (
         <FilterDialog
           context={props.context}
-          theme={theme}
           selected={selectedGroups}
           onToggle={toggleGroup}
           onAll={() => setGroups([...DEFAULT_GROUPS])}
@@ -275,8 +313,13 @@ function WorklogPanel(props: {
           onClose={() => props.context.ui.dialog.clear()}
         />
       ),
-      () => props.panel.focus(),
+      () => {
+        setFilterOpen(false)
+        props.panel.focus()
+      },
     )
+    // `show` resets dialog size and centering; apply after stack replacement.
+    props.context.ui.dialog.set({ size: "small", centered: true })
   }
   const [rows, setRows] = createStore<Row[]>([])
   createEffect(
@@ -319,14 +362,34 @@ function WorklogPanel(props: {
     if (items.length > 0 && !items.some((row) => row.key === selectedKey())) setSelectedKey(items.at(-1)!.key)
   })
 
+  let disposed = false
+  const timers = new Set<ReturnType<typeof setTimeout>>()
+  const after = (delay: number, fn: () => void) => {
+    const id = setTimeout(() => {
+      timers.delete(id)
+      if (!disposed) fn()
+    }, delay)
+    timers.add(id)
+  }
+  onCleanup(() => {
+    disposed = true
+    for (const id of timers) clearTimeout(id)
+    timers.clear()
+  })
+
   let ensuredBatches = false
   const ensureBatches = async () => {
+    const sessionID = activeSessionID()
     // The session route owns the initial sync. Only extend the window, never
     // replace it, so the native transcript keeps whatever history it loaded.
     for (let page = 0; page < 20; page++) {
+      if (disposed || activeSessionID() !== sessionID) return
       if (messages().filter((message) => message.type === "user").length >= 2) break
-      if (!history.more?.(activeSessionID())) break
-      await history.loadMore?.(activeSessionID()).catch(() => undefined)
+      if (!history.more?.(sessionID)) break
+      const before = messages().length
+      await history.loadMore?.(sessionID).catch(() => undefined)
+      if (disposed || activeSessionID() !== sessionID) return
+      if (messages().length <= before) break
     }
     reveal(selectedKey())
   }
@@ -407,9 +470,9 @@ function WorklogPanel(props: {
   const schedule = (delays: readonly number[], run: () => void) => {
     const generation = ++scrollGeneration
     for (const delay of delays)
-      setTimeout(() => {
+      after(delay, () => {
         if (generation === scrollGeneration) run()
-      }, delay)
+      })
   }
   const reveal = (key?: string) => {
     const target = key ?? selected()?.key
@@ -489,12 +552,12 @@ function WorklogPanel(props: {
       const limit = maxScroll()
       scroll.scrollTo(target === "bottom" ? limit : Math.max(0, Math.min(limit, target)))
     }
-    for (const delay of [0, 60, 160]) setTimeout(apply, delay)
-    setTimeout(() => {
+    for (const delay of [0, 60, 160]) after(delay, apply)
+    after(220, () => {
       if (generation !== viewGeneration) return
       apply()
       setReady(true)
-    }, 220)
+    })
   }
   createEffect(
     on(
@@ -506,6 +569,7 @@ function WorklogPanel(props: {
         setPath([{ sessionID }])
         setSelectedKey(undefined)
         setDetailKey(undefined)
+        setExpandedShells(new Set<string>())
         setLoadingOlder(false)
         settleView("bottom")
       },
@@ -559,7 +623,11 @@ function WorklogPanel(props: {
       void enterChild(child, stringValue(item.input.description))
       return
     }
-    if (item.tool === "thought" || item.tool === "skill" || EXPLORATION.has(item.tool)) return
+    if (item.call) {
+      if (Object.keys(item.input).length === 0) return
+    } else if (item.tool === "thought" || item.tool === "skill" || EXPLORATION.has(item.tool)) {
+      return
+    }
     const open = detailKey() !== item.key
     setDetailKey(open ? item.key : undefined)
     if (open) revealExpanded(item.key)
@@ -577,7 +645,7 @@ function WorklogPanel(props: {
   }
   const toggleSelectedShell = () => {
     const item = selected()
-    if (!item || item.tool !== "shell") return
+    if (!item || item.call || item.tool !== "shell") return
     if (detailKey() !== item.key) {
       setDetailKey(item.key)
       setExpandedShells((previous) => new Set(previous).add(item.key))
@@ -589,13 +657,17 @@ function WorklogPanel(props: {
 
   const loadOlder = async () => {
     if (loadingOlder()) return
+    const sessionID = activeSessionID()
     const anchor = selected()?.key
-    if (!history.more?.(activeSessionID())) return
+    if (!history.more?.(sessionID)) return
     setLoadingOlder(true)
     try {
       for (let page = 0; page < 12; page++) {
-        if (!history.more?.(activeSessionID())) break
-        await history.loadMore?.(activeSessionID()).catch(() => undefined)
+        if (disposed || activeSessionID() !== sessionID) return
+        if (!history.more?.(sessionID)) break
+        const before = messages().length
+        await history.loadMore?.(sessionID).catch(() => undefined)
+        if (disposed || activeSessionID() !== sessionID) return
         const list = dividerRows()
         const currentKey = itemRows().find((row) => row.key === anchor)?.turnKey
         const position = list.findIndex((row) => row.turnKey === currentKey)
@@ -604,11 +676,11 @@ function WorklogPanel(props: {
           select(first?.key)
           break
         }
-        if (position < 0) break
+        if (position < 0 || messages().length <= before) break
       }
-      reveal(selectedKey())
+      if (!disposed && activeSessionID() === sessionID) reveal(selectedKey())
     } finally {
-      setLoadingOlder(false)
+      if (!disposed) setLoadingOlder(false)
     }
   }
   const jumpTurn = (direction: 1 | -1) => {
@@ -628,7 +700,7 @@ function WorklogPanel(props: {
   props.context.keymap.layer(() => ({
     mode: "global",
     priority: 10,
-    enabled: () => props.panel.focused,
+    enabled: () => props.panel.focused && !filterOpen(),
     commands: [
       { id: "session.worklog.next", bind: "j,down", title: "Next work item", group: "Work log", run: () => move(1) },
       {
@@ -676,14 +748,14 @@ function WorklogPanel(props: {
       },
       {
         id: "session.worklog.scroll.down",
-        bind: "alt+j",
+        bind: props.keys.scrollDown,
         title: "Scroll work log down",
         group: "Work log",
         run: () => clampScrollBy(2),
       },
       {
         id: "session.worklog.scroll.up",
-        bind: "alt+k",
+        bind: props.keys.scrollUp,
         title: "Scroll work log up",
         group: "Work log",
         run: () => clampScrollBy(-2),
@@ -981,6 +1053,45 @@ function WorkRow(props: {
   )
 }
 
+function ShellDetail(props: {
+  item: WorkItem
+  theme: Context["theme"]
+  context: Context
+  width: number
+  expanded: boolean
+  onToggle: () => void
+}) {
+  const collapsed = createMemo(() => collapsedShell(props.item, props.context, props.width))
+  const expandable = () => collapsed().overflow || isBackground(props.item)
+  return (
+    <box
+      flexDirection="column"
+      gap={1}
+      onMouseUp={() => {
+        if (!expandable() || props.context.renderer.getSelection()?.getSelectedText()) return
+        props.onToggle()
+      }}
+    >
+      <text fg={props.theme.text.base} wrapMode="word">
+        {props.expanded && expandable() ? shellCommand(props.item, props.context) : collapsed().input}
+      </text>
+      <Show when={props.item.output}>
+        <text fg={props.theme.text.muted} wrapMode="word">
+          {props.expanded && expandable() ? capLines(props.item.output, 300) : collapsed().output}
+        </text>
+      </Show>
+      <Show when={isBackground(props.item)}>
+        <text fg={props.theme.text.muted} bg={props.theme.decrease(props.theme.background.base)}>
+          {" Background "}
+        </text>
+      </Show>
+      <Show when={expandable()}>
+        <text fg={props.theme.text.muted}>{props.expanded ? "Click to collapse" : "Click to expand"}</text>
+      </Show>
+    </box>
+  )
+}
+
 function WorkDetail(props: {
   item: WorkItem
   theme: Context["theme"]
@@ -993,6 +1104,25 @@ function WorkDetail(props: {
   const theme = () => props.theme
   const item = () => props.item
   const maxPathWidth = () => Math.max(12, (props.width ?? 60) - 14)
+  const patchFiles = createMemo(() => parseApplyPatchFiles(item().metadata.files))
+  const isGeneric = () =>
+    Boolean(item().call) ||
+    ![
+      "shell",
+      "edit",
+      "patch",
+      "write",
+      "read",
+      "glob",
+      "grep",
+      "webfetch",
+      "websearch",
+      "subagent",
+      "thought",
+      "execute",
+      "skill",
+    ].includes(item().tool)
+
   return (
     <box paddingLeft={3} flexShrink={0} paddingBottom={1}>
       <box
@@ -1006,44 +1136,19 @@ function WorkDetail(props: {
         paddingLeft={2}
         paddingRight={2}
       >
-        <Show when={item().tool === "shell"}>
-          {(() => {
-            const collapsed = collapsedShell(item(), props.context, props.width)
-            const expandable = collapsed.overflow || isBackground(item())
-            return (
-              <box
-                flexDirection="column"
-                gap={1}
-                onMouseUp={() => {
-                  if (!expandable || props.context.renderer.getSelection()?.getSelectedText()) return
-                  props.onToggleShell()
-                }}
-              >
-                <text fg={theme().text.base} wrapMode="word">
-                  {props.shellExpanded && expandable ? shellCommand(item(), props.context) : collapsed.input}
-                </text>
-                <Show when={item().output}>
-                  <text fg={theme().text.muted} wrapMode="word">
-                    {props.shellExpanded && expandable ? capLines(item().output, 300) : collapsed.output}
-                  </text>
-                </Show>
-                <Show when={isBackground(item())}>
-                  <text fg={theme().text.muted} bg={theme().decrease(theme().background.base)}>
-                    {" Background "}
-                  </text>
-                </Show>
-                <Show when={expandable}>
-                  <text fg={theme().text.muted}>
-                    {props.shellExpanded ? "Click to collapse" : "Click to expand"}
-                  </text>
-                </Show>
-              </box>
-            )
-          })()}
+        <Show when={!item().call && item().tool === "shell"}>
+          <ShellDetail
+            item={item()}
+            theme={theme()}
+            context={props.context}
+            width={props.width}
+            expanded={props.shellExpanded}
+            onToggle={props.onToggleShell}
+          />
         </Show>
 
-        <Show when={item().tool === "edit" || item().tool === "patch"}>
-          <For each={parseApplyPatchFiles(item().metadata.files)}>
+        <Show when={!item().call && (item().tool === "edit" || item().tool === "patch")}>
+          <For each={patchFiles()}>
             {(file) => (
               <box flexDirection="column" gap={1}>
                 <text fg={theme().text.muted} wrapMode="none" truncate>
@@ -1069,27 +1174,32 @@ function WorkDetail(props: {
               </box>
             )}
           </For>
-          <Show when={parseApplyPatchFiles(item().metadata.files).length === 0}>
+          <Show when={patchFiles().length === 0}>
             <text fg={theme().text.muted}>Preparing edit…</text>
           </Show>
         </Show>
 
-        <Show when={item().tool === "write"}>
+        <Show when={!item().call && item().tool === "write"}>
           <text fg={theme().text.muted} wrapMode="none" truncate>
             # Wrote {middle(displayPath(props.context, stringValue(item().input.path)), maxPathWidth())}
           </text>
-          <line_number fg={theme().text.muted} minWidth={3} paddingRight={1}>
-            <code
-              conceal={false}
-              fg={theme().text.base}
-              filetype={filetype(stringValue(item().input.path))}
-              syntaxStyle={props.syntax}
-              content={capLines(stringValue(item().input.content) ?? "", 200)}
-            />
-          </line_number>
+          <Show
+            when={stringValue(item().input.content) !== undefined}
+            fallback={<text fg={theme().text.muted}>Preparing write…</text>}
+          >
+            <line_number fg={theme().text.muted} minWidth={3} paddingRight={1}>
+              <code
+                conceal={false}
+                fg={theme().text.base}
+                filetype={filetype(stringValue(item().input.path))}
+                syntaxStyle={props.syntax}
+                content={capLines(stringValue(item().input.content) ?? "", 200)}
+              />
+            </line_number>
+          </Show>
         </Show>
 
-        <Show when={item().tool === "execute"}>
+        <Show when={!item().call && item().tool === "execute"}>
           <text fg={theme().text.muted} attributes={TextAttributes.BOLD}>
             Code
           </text>
@@ -1152,25 +1262,7 @@ function WorkDetail(props: {
           </Show>
         </Show>
 
-        <Show
-          when={
-            ![
-              "shell",
-              "edit",
-              "patch",
-              "write",
-              "read",
-              "glob",
-              "grep",
-              "webfetch",
-              "websearch",
-              "subagent",
-              "thought",
-              "execute",
-              "skill",
-            ].includes(item().tool)
-          }
-        >
+        <Show when={isGeneric()}>
           <For each={Object.entries(item().input)}>
             {([key, value]) => (
               <box flexDirection="row">
@@ -1202,13 +1294,13 @@ function WorkDetail(props: {
 
 function FilterDialog(props: {
   context: Context
-  theme: Context["theme"]
   selected: () => ReadonlySet<ToolGroup>
   onToggle: (id: ToolGroup) => void
   onAll: () => void
   onNone: () => void
   onClose: () => void
 }) {
+  const dialogTheme = () => props.context.theme.surface("dialog")
   const [index, setIndex] = createSignal(0)
   const move = (delta: number) => setIndex((value) => Math.min(GROUPS.length - 1, Math.max(0, value + delta)))
   props.context.keymap.layer(() => ({
@@ -1233,20 +1325,12 @@ function FilterDialog(props: {
   }))
 
   return (
-    <box
-      flexDirection="column"
-      paddingLeft={3}
-      paddingRight={3}
-      paddingTop={1}
-      paddingBottom={1}
-      gap={1}
-      backgroundColor={props.theme.background.raised.base}
-    >
+    <box flexDirection="column" paddingLeft={3} paddingRight={3} paddingTop={1} paddingBottom={1} gap={1}>
       <box flexDirection="row" flexShrink={0}>
-        <text fg={props.theme.text.base} attributes={TextAttributes.BOLD} flexGrow={1}>
+        <text fg={dialogTheme().text.base} attributes={TextAttributes.BOLD} flexGrow={1}>
           Tool filter
         </text>
-        <text fg={props.theme.text.muted} attributes={TextAttributes.DIM}>
+        <text fg={dialogTheme().text.muted} attributes={TextAttributes.DIM}>
           esc
         </text>
       </box>
@@ -1257,10 +1341,10 @@ function FilterDialog(props: {
             const checked = () => props.selected().has(group.id)
             const fg = () =>
               active()
-                ? props.theme.hue.accent[200]
+                ? dialogTheme().hue.accent[200]
                 : checked()
-                  ? props.theme.hue.interactive[200]
-                  : props.theme.text.muted
+                  ? dialogTheme().hue.interactive[200]
+                  : dialogTheme().text.muted
             return (
               <box
                 flexDirection="row"
@@ -1281,14 +1365,14 @@ function FilterDialog(props: {
         </For>
       </box>
       <text wrapMode="none" truncate flexShrink={0}>
-        <span style={{ fg: props.theme.text.base }}>j/k</span>
-        <span style={{ fg: props.theme.text.muted }}> move · </span>
-        <span style={{ fg: props.theme.text.base }}>space</span>
-        <span style={{ fg: props.theme.text.muted }}> toggle · </span>
-        <span style={{ fg: props.theme.text.base }}>a</span>
-        <span style={{ fg: props.theme.text.muted }}> all · </span>
-        <span style={{ fg: props.theme.text.base }}>n</span>
-        <span style={{ fg: props.theme.text.muted }}> none</span>
+        <span style={{ fg: dialogTheme().text.base }}>j/k</span>
+        <span style={{ fg: dialogTheme().text.muted }}> move · </span>
+        <span style={{ fg: dialogTheme().text.base }}>space</span>
+        <span style={{ fg: dialogTheme().text.muted }}> toggle · </span>
+        <span style={{ fg: dialogTheme().text.base }}>a</span>
+        <span style={{ fg: dialogTheme().text.muted }}> all · </span>
+        <span style={{ fg: dialogTheme().text.base }}>n</span>
+        <span style={{ fg: dialogTheme().text.muted }}> none</span>
       </text>
     </box>
   )
@@ -1316,10 +1400,14 @@ function ExplorationChildren(props: { item: WorkItem; theme: Context["theme"]; c
               </text>
             </box>
             <Show when={itemDuration(child)}>
-              <box width={1} flexShrink={0} />
-              <text fg={props.theme.text.muted} flexShrink={0}>
-                {itemDuration(child)}
-              </text>
+              {(duration) => (
+                <>
+                  <box width={1} flexShrink={0} />
+                  <text fg={props.theme.text.muted} flexShrink={0}>
+                    {duration()}
+                  </text>
+                </>
+              )}
             </Show>
           </box>
         )}
@@ -1501,8 +1589,7 @@ function itemFromPart(
     output: toolOutput(part),
     error: state.status === "error" ? stripAnsi(state.error.message) : undefined,
     time: part.time,
-    part,
-    message,
+    messageTime: message.time,
     turn,
   }
 }
@@ -1523,7 +1610,7 @@ function thoughtFromPart(
     metadata: {},
     output: "",
     time: part.time,
-    message,
+    messageTime: message.time,
     turn,
     thought: { text: part.text },
   }
@@ -1581,8 +1668,11 @@ function summarize(item: WorkItem, context: Context) {
   switch (item.tool) {
     case "exploration":
       return explorationLabel(item)
-    case "thought":
-      return item.status === "running" ? "Thinking…" : `Thought${itemDuration(item) ? ` · ${itemDuration(item)}` : ""}`
+    case "thought": {
+      if (item.status === "running") return "Thinking…"
+      const dur = itemDuration(item)
+      return dur ? `Thought · ${dur}` : "Thought"
+    }
     case "shell":
       return shellCommand(item, context)
     case "edit":
@@ -1608,16 +1698,22 @@ function summarize(item: WorkItem, context: Context) {
       const description = stringValue(input.description) ?? "Subagent"
       return `${continuation ? "Continue subagent" : `${name} Subagent`} — ${description}`
     }
-    case "execute":
-      return `execute${executeCalls(item.metadata.toolCalls).length ? ` · ${executeCalls(item.metadata.toolCalls).length} call${executeCalls(item.metadata.toolCalls).length === 1 ? "" : "s"}` : ""}`
+    case "execute": {
+      const count = executeCalls(item.metadata.toolCalls).length
+      return count ? `execute · ${count} call${count === 1 ? "" : "s"}` : "execute"
+    }
     case "todowrite":
       return "TodoWrite"
     case "question":
       return "Question"
-    case "skill":
-      return `Skill${stringValue(input.id) ?? stringValue(input.name) ? ` ${stringValue(input.id) ?? stringValue(input.name)}` : ""}`
-    default:
-      return `${item.tool}${primitiveInputSummary(input) ? ` ${primitiveInputSummary(input)}` : ""}`
+    case "skill": {
+      const name = stringValue(input.id) ?? stringValue(input.name)
+      return name ? `Skill ${name}` : "Skill"
+    }
+    default: {
+      const args = primitiveInputSummary(input)
+      return args ? `${item.tool} ${args}` : item.tool
+    }
   }
 }
 
@@ -1637,17 +1733,18 @@ function collapsedShell(item: WorkItem, context: Context, width: number) {
   const lines = output.split("\n")
   const maxLines = 10
   const maxChars = maxLines * Math.max(20, width - 8)
-  const characters = Array.from(output).length
-  if (lines.length <= maxLines && characters <= maxChars) {
+  // Fast path avoids scanning codepoints over large outputs when UTF-16 length already fits.
+  if (lines.length <= maxLines && (output.length <= maxChars || Array.from(output).length <= maxChars)) {
     return { input, output, overflow: commandLines.length > 2 }
   }
   const count = Math.max(1, lines.length - (maxLines - 1))
   const label = `(${count} earlier ${count === 1 ? "line" : "lines"})`
-  const tail = Array.from(lines.slice(-(maxLines - 1)).join("\n"))
-  const available = Math.max(0, maxChars - Array.from(label).length - 1)
+  const tailText = lines.slice(-(maxLines - 1)).join("\n")
+  const available = Math.max(0, maxChars - label.length - 1)
+  const tail = tailText.length <= available ? tailText : Array.from(tailText).slice(-available).join("")
   return {
     input,
-    output: `${label}\n${tail.slice(-available).join("")}`,
+    output: `${label}\n${tail}`,
     overflow: true,
   }
 }
@@ -1664,12 +1761,6 @@ function readRange(item: WorkItem) {
   return `:${start}-${end}`
 }
 
-function loadedFiles(item: WorkItem) {
-  const loaded = item.metadata.loaded
-  if (!Array.isArray(loaded)) return []
-  return loaded.filter((value): value is string => typeof value === "string")
-}
-
 function countMatches(item: WorkItem) {
   const count = finiteNumber(item.metadata.count ?? item.metadata.matches)
   if (count === undefined) return ""
@@ -1677,8 +1768,8 @@ function countMatches(item: WorkItem) {
 }
 
 function itemDuration(item: WorkItem) {
-  const start = item.time.ran ?? item.time.created ?? item.message?.time.created
-  const end = item.time.completed ?? item.message?.time.completed
+  const start = item.time.ran ?? item.time.created ?? item.messageTime?.created
+  const end = item.time.completed ?? item.messageTime?.completed
   if (start === undefined || end === undefined) return ""
   return formatDuration(Math.max(0, end - start))
 }
