@@ -1,9 +1,8 @@
 [settings]
 # Agent CLIs declared by /etc/mise/conf.d/omarchy-tools.toml. opencode and
-# gemini are used here; the rest stay out of PATH and out of the lazy install.
+# antigravity are used here; the rest stay out of PATH and out of the lazy install.
 disable_tools = [
   "amp",
-  "antigravity-cli",
   "claude",
   "codex",
   "copilot",
@@ -29,7 +28,6 @@ disable_tools = [
 auto_prune = true
 
 [tools]
-gemini = { version = "latest", auto_update = "4h" }
 go = "latest"
 node = "lts"
 python = "latest"
