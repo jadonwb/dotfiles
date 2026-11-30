@@ -28,3 +28,9 @@
 .local/bin/desktop-mcp
 .local/bin/desktop-mcp-doctor
 .local/bin/desktop-plan
+
+# Retired worker model-categories plugin (worker uses a single default model + effort overrides).
+.config/opencode/plugins/model-categories/categories.json
+.config/opencode/plugins/model-categories/index.ts
+.config/opencode/plugins/model-categories/rpc.ts
+.config/opencode/plugins/model-categories/tui.ts

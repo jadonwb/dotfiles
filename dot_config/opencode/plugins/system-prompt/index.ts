@@ -2,7 +2,9 @@
 // Read role guidance on each model call and insert it after the base prompt.
 import { readFileSync } from "node:fs"
 
-function prompt(agent: "lead" | "worker"): string {
+const AGENTS = new Set(["lead", "worker", "chat"])
+
+function prompt(agent: string): string {
   const path = new URL(`../../prompts/${agent}.md`, import.meta.url)
   try {
     return readFileSync(path, "utf8").trim()
@@ -18,7 +20,7 @@ export default {
     // "context" is the agent-loop request hook: it runs immediately before the
     // model call, with the assembled system parts of that request.
     const registration = await ctx.session.hook("context", (event) => {
-      if (event.agent !== "lead" && event.agent !== "worker") return
+      if (!AGENTS.has(event.agent)) return
       const text = prompt(event.agent)
       if (!text) return
       event.system.splice(1, 0, { type: "text", text })

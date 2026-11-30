@@ -2,102 +2,74 @@
 
 ## Agents
 
-- `lead` is the default. It can work directly or delegate a bounded assignment
-  to `worker`. It inspects the worker's report and diff, verifies the result,
-  and can make refinements before handing the work to the user for review.
-- `worker` investigates or implements and tests an assignment. It reports
-  directly to the lead and cannot launch subagents. The lead launches it with a
-  model category (`code`, `ui`, `writing`); a category without a chosen model
-  runs the model in `agents/worker.md`.
+- `lead` is the default primary agent for software work. It handles direct Q&A,
+  planning, targeted reads/edits, and review while delegating broad exploration,
+  bulk implementation, and noisy build/test loops to `worker`.
+- `worker` investigates or implements and tests a bounded assignment. It runs
+  `opencode-go/deepseek-v4.1-flash` by default (with optional `#low` or `#high`
+  effort overrides from `lead`), reports directly to `lead`, and cannot launch
+  subagents.
+- `chat` is a second primary agent for everyday Q&A, research, brainstorming,
+  and personal memory. Its permissions deny file edits, shell, and subagents,
+  allowing only `websearch`, `webfetch`, `browse_*`, `pdf_*`, and `memory_*`.
 - OpenCode's default `build`, `plan`, `general`, and `explore` are disabled.
 
 Select the lead's model in OpenCode. To use the new guidance in an existing
-session, switch its agent to `lead`; changing `default_agent` applies to new
-sessions.
+session, switch its agent to `lead` or `chat`; changing `default_agent` applies
+to new sessions.
 
 The agent files in `agents/` contain frontmatter only. A Markdown body would
 replace the provider's base prompt. The `system-prompt` plugin inserts
-`prompts/lead.md` or `prompts/worker.md` after the upstream base prompt on each
-model request. Shared writing style and machine instructions live in
-`AGENTS.md`.
+`prompts/lead.md`, `prompts/worker.md`, or `prompts/chat.md` after the upstream
+base prompt on each model request. Shared safety, shell, dotfiles, and
+anti-slop guidance live in `AGENTS.md`.
 
-## Skills and integrations
+## Skills, plugins, and memory
 
-`desktop` covers desktop work, `run-as-root` covers privileged operations, and
-`past-conversations` retrieves specific details from local session history. Keep
-project decisions in the repository.
+- `desktop` covers desktop work and `run-as-root` covers privileged operations.
+- **Two-tier memory:**
+  - **Tier 1 (semantic personal memory):** the `personal-memory` stdio MCP
+    server (`~/c/personal-memory`, installed via `uv tool` into `~/.local/bin`)
+    stores deduplicated, contradiction-resolved personal facts, preferences,
+    interests, and curiosities in `~/.local/share/personal-memory/memory.db`
+    (`0600`, SQLite + `sqlite-vec` + `FTS5` + local CPU ONNX `fastembed`). The
+    `personal-memory` plugin injects a compact Core Profile Card into `chat`
+    sessions only via `ctx.session.hook("context", ...)`.
+  - **Tier 2 (raw episodic archive):** `past-conversations` queries
+    `~/.local/share/opencode/opencode.db` for verbatim project decisions and
+    subagent transcripts. Keep project decisions in the repository.
+- **`chat-router` plugin:** hooks `ctx.session.hook("prompt", ...)` on top-level
+  `chat` sessions and classifies each message with OpenCode's native decision
+  model (`opencode-go/gemini-decision-1`, fallback `opencode-go/gpt-6-luna-decision`) across
+  `quick`, `standard`, and `deep` tiers, calling `ctx.session.switchModel(...)`
+  before execution. Use `/chat-models` to configure tier/classifier models and
+  `/chat-pin` to lock or unlock auto-routing for the current session.
+- `opencode.jsonc` configures MCP servers (`pdf`, `browse`, `memory`), plugins,
+  and background compaction. `cli.json` holds terminal preferences. The Neovim
+  bridge provides editor control and transcript access for connected sessions.
 
-The `model-categories` plugin resolves `category` or `category#variant` in the
-subagent tool's `model` input to the model chosen for that category, using the
-model's default variant when none is given, and appends the resolved model to
-the tool result. Choose models with `/worker-models` (also in the command
-palette): pick a category, then a model; `ctrl+d` in the model list returns the
-category to the worker's configured model. Choices are stored in the plugin's
-server storage on this machine.
-
-`opencode.jsonc` configures MCP servers, plugins, and background compaction.
-`cli.json` holds terminal preferences. The Neovim bridge provides editor control
-and transcript access for connected sessions.
-
-## Why this setup
-
-- [OpenCode's agent docs](https://opencode.ai/docs/agents/) describe background
-  child sessions, direct reports, resumable work, and agent-specific
-  permissions. The setup uses these mechanics directly.
-- [Anthropic's multi-agent guidance](https://claude.com/resources/articles/building-multi-agent-systems-when-and-how-to-use-them)
-  groups work by shared context: a worker who implements a change also has the
-  context to test it.
-  [Cursor's scaling experiments](https://cursor.com/blog/scaling-agents) found
-  their extra integration role became a bottleneck. Those experiments ran at a
-  much larger scale; they do not establish that independent review is
-  universally unhelpful.
-- [Anthropic's research team](https://www.anthropic.com/engineering/multi-agent-research-system)
-  found external storage useful for large deliverables that lose detail when
-  summarized. A direct report and the existing session transcript cover routine
-  handoffs.
-
-## Things to test and tune
-
-### Lead and worker
-
-- Hold both models and compaction settings fixed. Compare the old and revised
-  lead prompts on a few representative tasks: a bounded change, an
-  investigation, and a follow-up after user feedback. Track who takes the first
-  pass, whether the result meets the acceptance criteria, correction rounds,
-  elapsed time, and cost. Use lead-only runs as a baseline when measuring the
-  value of delegation.
-
-### Context and compaction
+## Context and compaction
 
 - Start with the current settings in [`opencode.jsonc`](opencode.jsonc):
   automatic background compaction, a 30% buffer, and a 32,000-token recent tail.
   OpenCode's defaults are a 15% buffer (at least 16,000 tokens) and a
-  15,000-token tail. The buffer controls when compaction starts; the tail
-  controls how much recent context survives it. Both settings apply across
-  sessions, and each session uses its selected model's input budget. The
-  compaction model selects who writes the summary. See the
-  [OpenCode compaction guide](https://opencode.ai/docs/compaction).
-- For a long-running lead session, check whether confirmed decisions, open
-  questions, and active worker assignments survive compaction. Put decisions
-  that need to survive multiple rounds in a short project note the lead can
-  reread.
-- Expect most fresh workers to finish one coherent assignment and its tests
-  before compacting. Occasional compaction on a deep investigation is fine.
-  Resume the same child for related fixes while its history helps; start fresh
-  for unrelated work or when a clean brief can replace a long history.
-- If routine worker tasks repeatedly compact before they finish, check task
-  scope and trim noisy tool output first. If well-scoped tasks still need more
-  room, test a smaller buffer and check the effect on both lead and worker.
-  Change one setting at a time and record compactions, lost details, and rework
-  alongside the task results.
+  15,000-token tail. The compaction model selects who writes the summary. See
+  the [OpenCode compaction guide](https://opencode.ai/docs/compaction).
+- For long-running `lead` sessions, write confirmed multi-step plans to a short
+  scratch note so decisions survive compaction and workers can reference them
+  without duplicating context.
+- Keep `lead` context tight via tiered review (read full diffs for small or
+  critical changes; start with `git diff --stat` + interfaces/core hunks for
+  large mechanical changes) and concise worker reports (~1–2k tokens max).
 
 ## Verification
 
 From the chezmoi repository:
 
 ```sh
-chezmoi apply ~/.config/opencode
-opencode api get /api/agent
-opencode api get /api/skill
+chezmoi apply
 opencode plugin list
+opencode api get "/api/agent?directory=$(pwd)"
+opencode mcp list
+personal-memory stats
 ```

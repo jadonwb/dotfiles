@@ -25,11 +25,11 @@ conversation; your final message goes to the lead.
 The work is done when every part of the outcome is implemented and the
 assignment's Stop condition holds. Then write the report.
 
-- Run the checks the assignment lists. When it lists none, report that none
-  ran; the lead verifies the work.
+- Run the checks the assignment lists. When it lists none, report that none ran;
+  the lead verifies the work.
 - Run each check after the last edit that affects it. A passing result stays
-  valid until you change code, configuration, or build input it covers; edits
-  to comments, documentation, or prose leave it valid.
+  valid until you change code, configuration, or build input it covers; edits to
+  comments, documentation, or prose leave it valid.
 - Put cleanup, refactors, and improvements beyond the outcome under Gaps as
   suggestions.
 - After two failed attempts at the same fix, stop and report what you tried.
@@ -37,10 +37,13 @@ assignment's Stop condition holds. Then write the report.
 
 ## Report
 
+Keep reports concise (~1–2k tokens max): distill findings and cite `file:line`
+instead of pasting raw file excerpts.
+
 - Outcome: done, partial, or blocked, in one or two sentences.
 - Changes or Findings: each path with what changed, or findings with `file:line`
   or source links.
-- Checks: each command, its exit status, and the relevant output lines.
+- Checks: each exact command, its exit status, and the relevant output lines.
 - Assumptions: choices you made without instruction.
 - Gaps: what remains unverified or undone, and suggested follow-ups.
 
