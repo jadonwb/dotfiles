@@ -1,55 +1,59 @@
 ---
 name: Desktop
-description: Automated desktop UI testing through one Markdown mission (desktop op=run). Jev executes it locally; you judge the returned evidence. Triggers: desktop, UI test, click, computer control, computer use, live test, desktop automation, Jev.
+description: Observe and drive native desktop apps on Hyprland via the `desktop` CLI (screenshots, AT-SPI tree, Wayland clicks/typing/keys, and optional headless sandbox). Triggers: desktop, UI test, click, screenshot, computer use, Hyprland, native app.
 ---
 
 # Desktop
 
-For anything beyond one simple action, write one Markdown mission and call
-`desktop op=run`. The tool's `mission` field documents the grammar; it is
-authoritative.
+Drive native Hyprland desktop apps with the `desktop` CLI (JSON output). For web
+apps, prefer browser tools instead.
 
-## Write the mission
+## Workflow
 
-```text
-App: application-window-class
-Purpose: Smooth scrolling setting
-Launch: ["/usr/bin/my-app"]
+1. **Orient:** run `desktop windows` and `desktop shot [SELECTOR]` (then read
+   the returned PNG path). For GTK/Qt apps, `desktop tree [SELECTOR]` gives
+   control names, states, and exact screen `center: [x, y]` coordinates.
+2. **Coordinates:** `desktop shot` defaults to scale `1`, so PNG pixel
+   `(px, py)` maps directly to logical screen `(region.x + px, region.y + py)`
+   (or `(px, py)` when `region.x == 0, region.y == 0`).
+3. **Act:** use `click`, `move`, `drag`, `scroll`, `type`, `key`, `focus`,
+   `launch`, `close`, `wait`.
+4. **Verify:** take another `desktop shot` (or `desktop tree`) after acting;
+   don't assume an action succeeded blindly.
 
-1. Open Preferences and go to Scrolling settings.
-   Expect: The Smooth scrolling check box is visible.
-2. Disable Smooth scrolling.
-   Assert: {"target":{"role":"check box","name":"Smooth scrolling"},"property":"checked","equals":false}
-3. Open a long document and scroll down.
-   Expect: The document moved down smoothly.
-   Record: scrolling-off
-4. Re-enable Smooth scrolling.
-   Assert: {"target":{"role":"check box","name":"Smooth scrolling"},"property":"checked","equals":true}
+## Commands
+
+```sh
+desktop windows                                   # list windows + active
+desktop monitors                                  # list monitors
+desktop shot [SELECTOR] [-r X,Y,W,H] [-s SCALE]   # PNG at 1:1 logical pixels
+desktop tree [SELECTOR] [--apps]                  # AT-SPI nodes + click centers
+desktop click [X Y] [-b left|right|middle] [--double]
+desktop move X Y
+desktop drag X1 Y1 X2 Y2 [--ms 250]
+desktop scroll up|down|left|right [AMOUNT] [--at X Y]
+desktop type "exact text"
+desktop key ctrl+s Return                         # one or more combos
+desktop focus SELECTOR
+desktop close SELECTOR
+desktop launch -- CMD [ARGS...]                   # detached, no shell
+desktop wait SELECTOR [--state exists|focused|gone] [--timeout 5]
 ```
 
-- One milestone per outcome you want to check; a milestone may take several actions.
-- `Assert:` anything measurable (checked, text, value, present, scroll_delta).
-  Code checks it, and a milestone whose Asserts pass completes at once.
-- `Expect:` describes what you will judge from the frame. Jev also uses it to
-  know when the milestone is finished, so describe the visible end state.
-- Exact text goes in `Values:` or in quotes. Keys go in `Press:` lines. Jev
-  never invents text or keys.
-- `Record:` for animation, scrolling or flicker. `Target:` for a custom-drawn control.
-- Undo what the test changed with explicit final milestones.
+## Headless sandbox
 
-## Read the result
+When testing an app you can launch yourself, prefer an isolated headless
+Hyprland session (private D-Bus, AT-SPI, and empty `HOME`) so you never steal
+focus or touch user files:
 
-- `status` is execution; `verification.status` is the test verdict
-  (`failed`, `needs_agent_verification`, `passed`).
-- Open `summary.md` and `contact-sheet.png`, then the frames cited as #N and any
-  recording sheets. Judge each Expect yourself and report Assert results and
-  your judgments separately.
-- A paused run (uncertain, stalled, target_not_found, focus left) keeps the
-  desktop. Read its failure and last frames, then resume, or cancel and rewrite
-  the mission more specifically.
+```sh
+desktop sandbox start
+desktop -i launch -- my-app
+desktop -i wait my-app
+desktop -i shot
+desktop -i click 420 180
+desktop sandbox stop
+```
 
-## Shared desktop
-
-- Run tests on a server started with `--isolated`: headless, and it never
-  touches the user's windows. On the live desktop, stop if the user takes over.
-- Login, payment, 2FA, captcha and destructive confirmations are the user's.
+Always stop sandboxes when done. On the live desktop, ask before touching
+logins, 2FA, payments, or destructive confirmations.

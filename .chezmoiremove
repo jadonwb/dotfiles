@@ -23,3 +23,8 @@
 .local/share/applications/chatgpt.desktop
 .config/omarchy/themes/arrowlake/codex.txt
 .config/omarchy/themes/arrowlake_light/codex.txt
+
+# Retired desktop-mcp shims (replaced by desktop-cli).
+.local/bin/desktop-mcp
+.local/bin/desktop-mcp-doctor
+.local/bin/desktop-plan
