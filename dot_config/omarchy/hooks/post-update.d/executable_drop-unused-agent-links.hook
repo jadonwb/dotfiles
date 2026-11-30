@@ -12,8 +12,7 @@ for dir in \
   "$HOME/.claude/skills" \
   "$HOME/.codex/skills" \
   "$HOME/.pi/agent/skills" \
-  "$HOME/.hermes/skills" \
-  "$HOME/.gemini/config/skills"; do
+  "$HOME/.hermes/skills"; do
   [[ -d $dir ]] || continue
   for link in "$dir"/*; do
     [[ -L $link ]] || continue
