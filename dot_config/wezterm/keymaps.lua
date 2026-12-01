@@ -7,8 +7,6 @@ local tui_programs = {
 	vim = true,
 	vi = true,
 
-	yazi = true,
-
 	opencode = true,
 	oc = true,
 

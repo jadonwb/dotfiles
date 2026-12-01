@@ -144,7 +144,6 @@ display_name() {
     nvim | vim) printf 'Neovim' ;;
     opencode | opencode.exe) printf 'OpenCode' ;;
     lazygit) printf 'Lazygit' ;;
-    yazi) printf 'Yazi' ;;
     ssh) printf 'SSH' ;;
     python | python3) printf 'Python' ;;
     node) printf 'Node' ;;

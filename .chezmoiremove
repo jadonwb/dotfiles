@@ -34,3 +34,9 @@
 .config/opencode/plugins/model-categories/index.ts
 .config/opencode/plugins/model-categories/rpc.ts
 .config/opencode/plugins/model-categories/tui.ts
+
+# Yazi is uninstalled; Neovim handles file browsing.
+.config/yazi
+
+# Silicon themes only existed to preview Yazi; Silicon is not installed.
+.config/silicon

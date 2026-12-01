@@ -523,7 +523,6 @@ local function build_dotfiles()
 	end
 
 	add_config("nvim", "~/.local/share/chezmoi/dot_config/external_nvim")
-	add_config("yazi", "~/.local/share/chezmoi/dot_config/yazi")
 	add_config("opencode", "~/.local/share/chezmoi/dot_config/opencode")
 	add_config("wezterm", "~/.local/share/chezmoi/dot_config/wezterm")
 	add_config("hypr", "~/.local/share/chezmoi/dot_config/hypr")
