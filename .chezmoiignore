@@ -11,10 +11,18 @@
 .mise.toml
 {{- end }}
 
+{{- if not $isWindows }}
+# Windows-only scripts and WezTerm WSL helpers.
+.chezmoiscripts/*.ps1
+.config/wezterm/prepare-wsl.ps1
+.config/wezterm/colors/**
+{{- end }}
+
 {{- if $isWindows }}
-# Windows: keep only cross-platform configs (.config/opencode, .agents, AppData/Local/nvim, linters).
-# Linux shell, desktop, WezTerm (Windows keeps its own WSL/PowerShell Alt+s menu), and bash scripts are excluded.
-.chezmoiscripts/**
+# Windows: keep cross-platform configs (.config/opencode, .agents, AppData/Local/nvim,
+# linters), Windows WezTerm (wezterm.lua, prepare-wsl.ps1, colors/), and .ps1 scripts.
+# Exclude Linux shell, desktop, Linux WezTerm modules, and .sh scripts.
+.chezmoiscripts/*.sh
 .bash_profile
 .bashrc
 .gitconfig
@@ -43,7 +51,11 @@
 .config/op
 .config/starship.toml
 .config/uwsm
-.config/wezterm
+.config/wezterm/keymaps.lua
+.config/wezterm/launcher.lua
+.config/wezterm/omarchy.lua
+.config/wezterm/sessions.lua
+.config/wezterm/ssh_domains.lua
 .config/xdg-desktop-portal
 .config/xdg-terminals.list
 {{- end }}
