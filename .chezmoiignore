@@ -1,9 +1,89 @@
+{{- $isWindows := eq .chezmoi.os "windows" -}}
+{{- $isWSL := false -}}
+{{- if eq .chezmoi.os "linux" -}}
+{{-   $isWSL = contains "microsoft" (lower .chezmoi.kernel.osrelease) -}}
+{{- end -}}
+
 {{- if ne .machine.type "work" }}
 # Work-only toolchain and source-build configuration.
 .config/xdg-terminals.list
 .config/omarchy-ubuntu
 .mise.toml
-{{- end}}
+{{- end }}
+
+{{- if $isWindows }}
+# Windows: keep only cross-platform configs (.config/opencode, .agents, AppData/Local/nvim, linters).
+# Linux shell, desktop, WezTerm (Windows keeps its own WSL/PowerShell Alt+s menu), and bash scripts are excluded.
+.chezmoiscripts/**
+.bash_profile
+.bashrc
+.gitconfig
+.inputrc
+.p10k.zsh
+.XCompose
+.zfuncs
+.zshenv
+.zshrc
+.local/**
+.ssh/**
+.config/AGENTS.md
+.config/cmakelintrc
+.config/cppman
+.config/environment.d
+.config/ghostty
+.config/hypr
+.config/hyprland-preview-share-picker
+.config/imv
+.config/lazygit
+.config/mimeapps.list
+.config/mise
+.config/neocmakelsp
+.config/omarchy
+.config/omarchy-ubuntu
+.config/op
+.config/starship.toml
+.config/uwsm
+.config/wezterm
+.config/xdg-desktop-portal
+.config/xdg-terminals.list
+{{- end }}
+
+{{- if $isWSL }}
+# WSL: exclude Linux-desktop/Wayland/Omarchy configs, Windows-hosted WezTerm,
+# WSL-local shell/git/ssh files, and desktop-only or C:-drive-colliding scripts.
+.XCompose
+.bash_profile
+.bashrc
+.gitconfig
+.p10k.zsh
+.zfuncs
+.zshenv
+.zshrc
+.ssh/**
+.local/share/**
+.local/bin/nvim-editor
+.local/bin/omarchy-agent-usage-update
+.local/bin/opencode-announce
+.local/bin/run-as-root
+.local/bin/wezterm-update
+.config/environment.d
+.config/ghostty
+.config/hypr
+.config/hyprland-preview-share-picker
+.config/imv
+.config/mimeapps.list
+.config/omarchy
+.config/omarchy-ubuntu
+.config/uwsm
+.config/wezterm
+.config/xdg-desktop-portal
+.config/xdg-terminals.list
+.chezmoiscripts/clone-source-repositories.sh
+.chezmoiscripts/ensure-desktop-cli.sh
+.chezmoiscripts/install-wezterm.sh
+.chezmoiscripts/restart-xdg-desktop-portal.sh
+.chezmoiscripts/enable-ssh-agent.sh
+{{- end }}
 
 # global
 # repo-only setup notes and tests; tracked by git, never deployed

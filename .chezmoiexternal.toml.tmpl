@@ -1,0 +1,9 @@
+{{- if eq .chezmoi.os "windows" }}
+["AppData/Local/nvim"]
+    type = "git-repo"
+    url = "git@github.com:jadonwb/nvim.git"
+{{- else }}
+[".config/nvim"]
+    type = "git-repo"
+    url = "git@github.com:jadonwb/nvim.git"
+{{- end }}
