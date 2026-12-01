@@ -16,10 +16,13 @@ if ($env:Path -notlike "*$localBin*") {
     $env:Path = "$localBin;$env:Path"
 }
 
-# Point tree-sitter-cli at gcc when MinGW/WinLibs is installed without MSVC cl.exe.
+# Point tree-sitter-cli at gcc/g++ when MinGW/WinLibs is installed without MSVC cl.exe.
 if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue) -and (Get-Command gcc.exe -ErrorAction SilentlyContinue)) {
     if (-not [Environment]::GetEnvironmentVariable('CC', 'User')) {
         [Environment]::SetEnvironmentVariable('CC', 'gcc', 'User')
+    }
+    if ((Get-Command g++.exe -ErrorAction SilentlyContinue) -and -not [Environment]::GetEnvironmentVariable('CXX', 'User')) {
+        [Environment]::SetEnvironmentVariable('CXX', 'g++', 'User')
     }
 }
 
