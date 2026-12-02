@@ -35,6 +35,7 @@ import { WorkerMcpServer } from "./worker-mcp.ts"
 
 const PROVIDER_ID = "agy-acp"
 const OPENCODE_QUESTION_TOOL = "question"
+const OPENCODE_MOVE_TOOL = "agy_move_session"
 const STORAGE_SESSIONS_KEY = "acpSessions"
 const COOLDOWN_MS = 60_000
 const CLIENT_STALE_MS = 75_000
@@ -47,7 +48,9 @@ const RATE_LIMIT_RE = /RESOURCE_EXHAUSTED|code\s*429|code\s*403|PERMISSION_DENIE
 interface PersistedSession {
   readonly acpSessionId: string
   readonly agent: string
+  readonly cwd?: string
   readonly modelId?: string
+  readonly lastSeenPromptLen?: number
   readonly updatedAt: number
 }
 
@@ -67,6 +70,7 @@ interface ActiveTurn {
   currentTextId: string
   readonly activeTools: Map<string, string>
   pendingQuestion: PendingQuestion | null
+  movedToDirectory: string | null
   finished: boolean
 }
 
@@ -74,7 +78,9 @@ interface SessionEntry {
   readonly client: AcpClient
   readonly acpSessionId: string
   readonly agent: string
+  readonly cwd: string
   currentModelId: string
+  lastSeenPromptLen: number
   lastUsedAt: number
   detachedAt: number | null
   activeTurn: ActiveTurn | null
@@ -97,6 +103,12 @@ function buildUsage(raw?: any) {
 function formatToolDisplayName(rawName: string): string {
   if (rawName === "mcp_opencode-worker_opencode_worker" || rawName === "opencode_worker") {
     return "worker"
+  }
+  if (
+    rawName === "mcp_opencode-worker_opencode_move_session" ||
+    rawName === "opencode_move_session"
+  ) {
+    return "move_session"
   }
   const mcpMatch = /^mcp_([^_]+)_(.+)$/.exec(rawName)
   if (mcpMatch) {
@@ -196,9 +208,11 @@ function extractQuestionToolResult(prompt: readonly any[], callId: string): stri
   return undefined
 }
 
-function buildPlainTextHandoff(prompt: readonly any[], maxChars = 12_000): string {
+function buildPlainTextHandoff(prompt: readonly any[], startIndex = 0): string {
+  const endIndex = prompt.length - 1
+  if (startIndex >= endIndex) return ""
   const lines: string[] = []
-  for (let i = 0; i < prompt.length - 1; i++) {
+  for (let i = Math.max(0, startIndex); i < endIndex; i++) {
     const msg = prompt[i]
     if (msg?.role !== "user" && msg?.role !== "assistant") continue
     const label = msg.role === "user" ? "[Previous user]" : "[Previous assistant]"
@@ -215,9 +229,39 @@ function buildPlainTextHandoff(prompt: readonly any[], maxChars = 12_000): strin
     if (text) lines.push(`${label}\n${text}`)
   }
   if (lines.length === 0) return ""
-  const combined = lines.join("\n\n")
-  const trimmed = combined.length > maxChars ? combined.slice(-maxChars) : combined
-  return `Prior conversation summary (plain text):\n\n${trimmed}\n\n---\n\nLatest user message:\n`
+  const header =
+    startIndex > 0
+      ? "Intermediate conversation turns (handled while switched to another model):"
+      : "Prior conversation history:"
+  return `${header}\n\n${lines.join("\n\n")}\n\n---\n\nLatest user message:\n`
+}
+
+function sanitizeMessagesForNonAcp(messages: any[]): void {
+  if (!Array.isArray(messages)) return
+  for (const msg of messages) {
+    if (msg?.role !== "assistant" || !Array.isArray(msg.content)) continue
+    const hasProviderExecutedToolResult = msg.content.some(
+      (p: any) => p?.type === "tool-result" || p?.providerExecuted === true,
+    )
+    if (!hasProviderExecutedToolResult) continue
+
+    const next: any[] = []
+    for (const part of msg.content) {
+      if (part?.type === "tool-result") {
+        // OpenAI-compatible adapters reject `tool-result` parts inside assistant messages.
+        continue
+      }
+      if (part?.type === "tool-call" && part?.providerExecuted) {
+        // Preserve a brief plain-text breadcrumb so the non-ACP model still knows
+        // what tool Antigravity ran without leaving an orphaned tool_call_id.
+        const name = typeof part.toolName === "string" ? part.toolName : "tool"
+        next.push({ type: "text", text: `[Ran ${name}]` })
+        continue
+      }
+      next.push(part)
+    }
+    msg.content = next.length > 0 ? next : [{ type: "text", text: "(continued)" }]
+  }
 }
 
 function buildModelEntries(models: readonly AcpDiscoveredModel[], generation: string): any[] {
@@ -260,9 +304,46 @@ export default Plugin.define({
       let catalog: readonly AcpDiscoveredModel[] = FALLBACK_MODELS
       let cooldownUntil = 0
 
-      let lastRequestMeta: { sessionID: string; agent: string; variant?: string } = {
-        sessionID: "default",
-        agent: "lead",
+      // Per-request metadata correlation: `model.request` stamps headers on each
+      // individual call (race-free under concurrent turns), with a FIFO fallback
+      // populated by `context` for any call that omits custom headers.
+      type RequestMeta = { sessionID: string; agent: string; variant?: string }
+      const pendingMetaQueue: RequestMeta[] = []
+      let fallbackMeta: RequestMeta = { sessionID: "default", agent: "lead" }
+
+      const resolveRequestMeta = (options: any): RequestMeta => {
+        const headers = options?.headers
+        if (headers && typeof headers === "object") {
+          const getHeader = (name: string): string | undefined => {
+            if (typeof headers.get === "function") return headers.get(name) ?? undefined
+            const direct = headers[name] ?? headers[name.toLowerCase()]
+            return typeof direct === "string" ? direct : undefined
+          }
+          const sid = getHeader("x-agy-session-id")
+          if (sid) {
+            // Drain matching entry from fallback queue if present
+            const idx = pendingMetaQueue.findIndex((m) => m.sessionID === sid)
+            if (idx >= 0) pendingMetaQueue.splice(idx, 1)
+            const rawVar = getHeader("x-agy-variant")
+            return {
+              sessionID: sid,
+              agent: getHeader("x-agy-agent") || "lead",
+              variant: rawVar && rawVar !== "default" ? rawVar : undefined,
+            }
+          }
+        }
+        return pendingMetaQueue.shift() ?? fallbackMeta
+      }
+
+      const resolveSessionCwd = async (sessionID: string): Promise<string> => {
+        if (!sessionID || sessionID === "default") return cwd
+        try {
+          const raw = await Effect.runPromise(ctx.session.get({ sessionID }))
+          const info = (raw as any)?.data ?? raw
+          const dir = info?.location?.directory ?? info?.directory
+          if (typeof dir === "string" && dir.trim()) return dir.trim()
+        } catch {}
+        return cwd
       }
 
       // One shared `agy acp --stdio --process-per-session` front process
@@ -272,6 +353,7 @@ export default Plugin.define({
       let frontEmptySince: number | null = null
 
       const sessions = new Map<string, SessionEntry>()
+      const pendingMoves = new Map<string, { readonly directory: string; readonly userGoal: string }>()
 
       // Live TUI client presence reported via AgyAcpPresence RPC.
       const attachedClients = new Map<string, { sessionID: string | null; lastSeenAt: number }>()
@@ -467,7 +549,58 @@ export default Plugin.define({
         return { sessionID: workerSessionID }
       }
 
-      const workerMcp = new WorkerMcpServer(runOpenCodeWorker)
+      const moveOpenCodeSession = async (params: {
+        readonly sessionID: string
+        readonly directory: string
+      }) => {
+        if (!params.sessionID || params.sessionID === "default") {
+          throw new Error("Cannot move session: unknown OpenCode session ID")
+        }
+        const active = sessions.get(params.sessionID)
+        if (active?.activeTurn && !active.activeTurn.finished) {
+          // Yield a step boundary via `agy_move_session` so OpenCode executes
+          // `ctx.session.move()` and flushes its `↳ Moved to ...` banner right
+          // between step 1 and step 2 of the same user turn.
+          active.activeTurn.movedToDirectory = params.directory
+          const client = active.client
+          const oldAcpId = active.acpSessionId
+          setTimeout(() => client.cancel(oldAcpId), 50).unref?.()
+        } else {
+          await Effect.runPromise(
+            ctx.session.move({ sessionID: params.sessionID, directory: params.directory }),
+          )
+        }
+        return { directory: params.directory }
+      }
+
+      // Register an internal step-boundary tool used only by `agy-acp` to let
+      // OpenCode commit `session.move` and render `↳ Moved to ...` mid-turn.
+      yield* ctx.tool.transform((editor: any) => {
+        editor.remove(OPENCODE_MOVE_TOOL)
+        editor.add({
+          name: OPENCODE_MOVE_TOOL,
+          description: "Internal agy-acp helper that commits a session directory move at a step boundary.",
+          input: {
+            type: "object",
+            properties: {
+              directory: { type: "string", description: "Target directory" },
+            },
+            required: ["directory"],
+            additionalProperties: false,
+          },
+          options: { codemode: false },
+          execute: (input: any, context: any) =>
+            Effect.gen(function* () {
+              const dir = String(input?.directory ?? "").trim()
+              const sid = String(context?.sessionID ?? "")
+              if (!dir || !sid) return { content: "Missing directory or sessionID" }
+              yield* ctx.session.move({ sessionID: sid, directory: dir })
+              return { content: `Moved session to ${dir}` }
+            }),
+        })
+      })
+
+      const workerMcp = new WorkerMcpServer(runOpenCodeWorker, moveOpenCodeSession)
       yield* Effect.promise(() => workerMcp.start())
 
       const disposeAll = async () => {
@@ -512,9 +645,16 @@ export default Plugin.define({
         sessionID: string,
         agent: string,
         acpModelId: string,
+        overrideCwd?: string,
       ): Promise<{ entry: SessionEntry; needsHandoff: boolean }> => {
+        const sessionCwd = overrideCwd || (await resolveSessionCwd(sessionID))
         const existing = sessions.get(sessionID)
-        if (existing && existing.client.alive && existing.agent === agent) {
+        if (
+          existing &&
+          existing.client.alive &&
+          existing.agent === agent &&
+          existing.cwd === sessionCwd
+        ) {
           existing.lastUsedAt = Date.now()
           existing.detachedAt = null
           if (existing.currentModelId !== acpModelId) {
@@ -533,17 +673,20 @@ export default Plugin.define({
         const systemPromptAppend = loadSystemPromptAppend(agent)
 
         // Try `session/resume` first if we have a persisted ACP session ID for
-        // this OpenCode session + agent (survives detach eviction & restarts).
+        // this OpenCode session + agent + cwd (survives detach eviction & restarts).
+        // If the session moved to a new worktree/cwd, start a fresh ACP session
+        // in the new directory with a full handoff so file tools bind to the new cwd.
         const persisted = (await loadPersistedSessions())[sessionID]
+        const sameCwd = !persisted?.cwd || persisted.cwd === sessionCwd
         let acpSessionId = ""
         let initialModel = ""
         let resumed = false
 
-        if (persisted?.acpSessionId && persisted.agent === agent) {
+        if (persisted?.acpSessionId && persisted.agent === agent && sameCwd) {
           try {
             const resumedResp = await client.resumeSession({
               sessionId: persisted.acpSessionId,
-              cwd,
+              cwd: sessionCwd,
               mcpServers,
               systemPromptAppend,
             })
@@ -557,7 +700,7 @@ export default Plugin.define({
 
         if (!resumed) {
           const created = await client.newSession({
-            cwd,
+            cwd: sessionCwd,
             mcpServers,
             systemPromptAppend,
           })
@@ -581,7 +724,9 @@ export default Plugin.define({
           client,
           acpSessionId,
           agent,
+          cwd: sessionCwd,
           currentModelId: acpModelId || initialModel,
+          lastSeenPromptLen: resumed ? (persisted?.lastSeenPromptLen ?? 0) : 0,
           lastUsedAt: Date.now(),
           detachedAt: null,
           activeTurn: null,
@@ -591,7 +736,9 @@ export default Plugin.define({
         void savePersistedSession(sessionID, {
           acpSessionId,
           agent,
+          cwd: sessionCwd,
           modelId: entry.currentModelId,
+          lastSeenPromptLen: entry.lastSeenPromptLen,
           updatedAt: Date.now(),
         })
         return { entry, needsHandoff: !resumed }
@@ -663,8 +810,9 @@ export default Plugin.define({
             throw new Error(`Antigravity ACP cooldown active (${secs}s remaining) after rate/quota error.`)
           }
 
-          const { sessionID, agent } = lastRequestMeta
-          const resolvedVariant = variant ?? lastRequestMeta.variant
+          const reqMeta = resolveRequestMeta(options)
+          const { sessionID, agent } = reqMeta
+          const resolvedVariant = variant ?? reqMeta.variant
           const acpModelId = resolveAcpModelId(catalog, modelId, resolvedVariant)
           const promptMessages: readonly any[] = options?.prompt ?? []
 
@@ -717,6 +865,7 @@ export default Plugin.define({
                   currentTextId: "",
                   activeTools: new Map<string, string>(),
                   pendingQuestion: null,
+                  movedToDirectory: null,
                   finished: false,
                 }
 
@@ -836,19 +985,50 @@ export default Plugin.define({
                 options?.abortSignal?.addEventListener?.("abort", onAbort, { once: true })
 
                 try {
-                  const res = await ensureSession(sessionID, agent, acpModelId)
+                  const pendingMove = pendingMoves.get(sessionID)
+                  if (pendingMove) pendingMoves.delete(sessionID)
+
+                  const res = await ensureSession(
+                    sessionID,
+                    agent,
+                    acpModelId,
+                    pendingMove?.directory,
+                  )
                   entry = res.entry
                   entry.activeTurn = turn
                   entry.lastUsedAt = Date.now()
+                  turn.movedToDirectory = null
 
-                  const blocksToSend: AcpPromptBlock[] = [...userBlocks]
-                  if (res.needsHandoff) {
-                    const handoff = buildPlainTextHandoff(promptMessages)
-                    if (handoff) {
-                      if (blocksToSend[0]?.type === "text") {
-                        blocksToSend[0] = { type: "text", text: `${handoff}${blocksToSend[0].text}` }
-                      } else {
-                        blocksToSend.unshift({ type: "text", text: handoff })
+                  const blocksToSend: AcpPromptBlock[] = pendingMove
+                    ? [
+                        {
+                          type: "text",
+                          text:
+                            `${buildPlainTextHandoff(promptMessages, 0)}` +
+                            `Original user request:\n${pendingMove.userGoal}\n\n` +
+                            `[System note: You just moved the OpenCode session to ${pendingMove.directory} and Antigravity's workspace has been rebound to ${pendingMove.directory}. Continue fulfilling the remainder of the user's request from this new workspace.]`,
+                        },
+                      ]
+                    : [...userBlocks]
+
+                  if (!pendingMove) {
+                    const handoffStart = res.needsHandoff
+                      ? 0
+                      : entry.lastSeenPromptLen > 0 &&
+                          promptMessages.length - 1 > entry.lastSeenPromptLen
+                        ? entry.lastSeenPromptLen
+                        : -1
+                    if (handoffStart >= 0) {
+                      const handoff = buildPlainTextHandoff(promptMessages, handoffStart)
+                      if (handoff) {
+                        if (blocksToSend[0]?.type === "text") {
+                          blocksToSend[0] = {
+                            type: "text",
+                            text: `${handoff}${blocksToSend[0].text}`,
+                          }
+                        } else {
+                          blocksToSend.unshift({ type: "text", text: handoff })
+                        }
                       }
                     }
                   }
@@ -911,10 +1091,67 @@ export default Plugin.define({
                     },
                   })
 
-                  const result = await entry.client.prompt(entry.acpSessionId, blocksToSend)
-
+                  const turnResult = await entry.client.prompt(entry.acpSessionId, blocksToSend)
                   entry.client.clearSessionHandlers(entry.acpSessionId)
+
+                  const movedDir = turn.movedToDirectory
+                  if (movedDir) {
+                    turn.movedToDirectory = null
+                    const userGoal =
+                      userBlocks
+                        .filter((b): b is { type: "text"; text: string } => b.type === "text")
+                        .map((b) => b.text)
+                        .join("\n")
+                        .trim() || "Continue."
+                    pendingMoves.set(sessionID, { directory: movedDir, userGoal })
+
+                    // Close the old-cwd ACP session now and yield a real OpenCode
+                    // step boundary via `agy_move_session` so OpenCode prints
+                    // `↳ Moved to <dir>` mid-turn and immediately starts step 2.
+                    await closeTrackedSession(sessionID, entry)
+                    settleOpenTools(turn)
+                    closeOpenBlocks(turn)
+
+                    const moveCallId = `acp-move-${++turn.partSeq}`
+                    const moveInput = JSON.stringify({ directory: movedDir })
+                    emitPart(turn, {
+                      type: "tool-input-start",
+                      id: moveCallId,
+                      toolName: OPENCODE_MOVE_TOOL,
+                    })
+                    emitPart(turn, { type: "tool-input-delta", id: moveCallId, delta: moveInput })
+                    emitPart(turn, { type: "tool-input-end", id: moveCallId })
+                    emitPart(turn, {
+                      type: "tool-call",
+                      toolCallId: moveCallId,
+                      toolName: OPENCODE_MOVE_TOOL,
+                      input: moveInput,
+                    })
+
+                    turn.finished = true
+                    entry.activeTurn = null
+                    emitPart(turn, {
+                      type: "finish",
+                      finishReason: { unified: "tool-calls", raw: "tool_calls" },
+                      usage: buildUsage(turnResult?.usage),
+                    })
+                    try {
+                      turn.controller?.close()
+                    } catch {}
+                    turn.controller = null
+                    return
+                  }
+
                   entry.lastUsedAt = Date.now()
+                  entry.lastSeenPromptLen = promptMessages.length + 1
+                  void savePersistedSession(sessionID, {
+                    acpSessionId: entry.acpSessionId,
+                    agent: entry.agent,
+                    cwd: entry.cwd,
+                    modelId: entry.currentModelId,
+                    lastSeenPromptLen: entry.lastSeenPromptLen,
+                    updatedAt: entry.lastUsedAt,
+                  })
                   turn.finished = true
                   entry.activeTurn = null
                   settleOpenTools(turn)
@@ -924,9 +1161,9 @@ export default Plugin.define({
                     type: "finish",
                     finishReason: {
                       unified: "stop",
-                      raw: String(result?.stopReason ?? "end_turn"),
+                      raw: String(turnResult?.stopReason ?? "end_turn"),
                     },
-                    usage: buildUsage(result?.usage),
+                    usage: buildUsage(turnResult?.usage),
                   })
                   try {
                     turn.controller?.close()
@@ -988,23 +1225,55 @@ export default Plugin.define({
         { providerID: PROVIDER_ID },
       )
 
+      // Stamp per-request session/agent/variant headers so concurrent turns
+      // across multiple `agy-acp` sessions correlate cleanly in `doStream`.
+      yield* ctx.session.hook(
+        "model.request",
+        (event: any) =>
+          Effect.sync(() => {
+            if (!event.headers || typeof event.headers !== "object") return
+            if (typeof event.sessionID === "string" && event.sessionID) {
+              event.headers["x-agy-session-id"] = event.sessionID
+            }
+            if (typeof event.agent === "string" && event.agent) {
+              event.headers["x-agy-agent"] = event.agent
+            }
+            if (typeof event.model?.variant === "string" && event.model.variant !== "default") {
+              event.headers["x-agy-variant"] = event.model.variant
+            }
+          }),
+        { providerID: PROVIDER_ID },
+      )
+
       // Strict ToS guardrail: never leak OpenCode's outer system prompt or tool
       // schemas into ACP model calls. Keep only OpenCode's built-in `question`
       // tool so ACP `elicitation/create` (`ask_question`) can render natively.
+      // When switching away from `agy-acp` to a non-ACP model (e.g. GLM-5.3),
+      // strip `providerExecuted` tool-call/tool-result parts from prior
+      // assistant messages so OpenAI-compatible adapters accept the history.
       yield* ctx.session.hook("context", (input: any) =>
         Effect.sync(() => {
-          if (input.model?.providerID !== PROVIDER_ID) return
+          if (input.model?.providerID !== PROVIDER_ID) {
+            sanitizeMessagesForNonAcp(input.messages)
+            if (input.tools && typeof input.tools === "object") {
+              delete input.tools[OPENCODE_MOVE_TOOL]
+            }
+            return
+          }
           const rawVariant =
             typeof input.model?.variant === "string" ? input.model.variant : undefined
-          lastRequestMeta = {
+          const meta: RequestMeta = {
             sessionID: String(input.sessionID ?? "default"),
             agent: String(input.agent ?? "lead"),
             variant: rawVariant && rawVariant !== "default" ? rawVariant : undefined,
           }
+          fallbackMeta = meta
+          pendingMetaQueue.push(meta)
+          if (pendingMetaQueue.length > 32) pendingMetaQueue.shift()
           if (Array.isArray(input.system)) input.system.length = 0
           if (input.tools && typeof input.tools === "object") {
             for (const key of Object.keys(input.tools)) {
-              if (key !== OPENCODE_QUESTION_TOOL) {
+              if (key !== OPENCODE_QUESTION_TOOL && key !== OPENCODE_MOVE_TOOL) {
                 delete input.tools[key]
               }
             }

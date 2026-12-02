@@ -1,10 +1,30 @@
 // Loopback-only Streamable HTTP MCP server exposing OpenCode's `worker`
-// subagent (running `opencode-go/deepseek-v4.1-flash` by default) to `agy acp`.
+// subagent (running `opencode-go/deepseek-v4.1-flash` by default) and
+// `session.move` to `agy acp`.
 import crypto from "node:crypto"
 import http from "node:http"
+import { homedir } from "node:os"
+import { resolve } from "node:path"
 import type { AcpMcpServerHttp } from "./acp-client.ts"
 
 const TOOL_NAME = "opencode_worker"
+const MOVE_TOOL_NAME = "opencode_move_session"
+
+const MOVE_TOOL_DESCRIPTOR = {
+  name: MOVE_TOOL_NAME,
+  description:
+    "Move the current OpenCode session to another project directory or git worktree and immediately rebind Antigravity's workspace to the new directory mid-turn.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      directory: {
+        type: "string",
+        description: "Absolute path (or ~/...) of the target directory to move this session to.",
+      },
+    },
+    required: ["directory"],
+  },
+}
 
 const WORKER_TOOL_DESCRIPTOR = {
   name: TOOL_NAME,
@@ -66,13 +86,21 @@ export type WorkerRunner = (params: {
   readonly model?: ParsedModelRef
 }) => Promise<{ readonly sessionID: string }>
 
+export type SessionMover = (params: {
+  readonly sessionID: string
+  readonly directory: string
+}) => Promise<{ readonly directory: string }>
+
 export class WorkerMcpServer {
   private readonly token = crypto.randomBytes(24).toString("hex")
   private server: http.Server | null = null
   private port = 0
   private startPromise: Promise<void> | null = null
 
-  constructor(private readonly runWorker: WorkerRunner) {}
+  constructor(
+    private readonly runWorker: WorkerRunner,
+    private readonly moveSession?: SessionMover,
+  ) {}
 
   async start(): Promise<void> {
     if (this.server && this.port > 0) return
@@ -207,12 +235,44 @@ export class WorkerMcpServer {
           return
 
         case "tools/list":
-          reply({ tools: [WORKER_TOOL_DESCRIPTOR] })
+          reply({
+            tools: this.moveSession
+              ? [WORKER_TOOL_DESCRIPTOR, MOVE_TOOL_DESCRIPTOR]
+              : [WORKER_TOOL_DESCRIPTOR],
+          })
           return
 
         case "tools/call": {
           const name = rpc.params?.name
           const args = rpc.params?.arguments ?? {}
+          if (name === MOVE_TOOL_NAME && this.moveSession) {
+            const rawDir = typeof args.directory === "string" ? args.directory.trim() : ""
+            if (!rawDir) {
+              reply({
+                isError: true,
+                content: [{ type: "text", text: "Missing required argument: directory" }],
+              })
+              return
+            }
+            const expanded = rawDir.startsWith("~/")
+              ? resolve(homedir(), rawDir.slice(2))
+              : rawDir === "~"
+                ? homedir()
+                : resolve(rawDir)
+            const moved = await this.moveSession({
+              sessionID: parentSessionID,
+              directory: expanded,
+            })
+            reply({
+              content: [
+                {
+                  type: "text",
+                  text: `Moved OpenCode session to ${moved.directory}. Rebinding Antigravity's workspace now...`,
+                },
+              ],
+            })
+            return
+          }
           if (name !== TOOL_NAME) {
             replyError(-32602, `Unknown tool: ${String(name)}`)
             return

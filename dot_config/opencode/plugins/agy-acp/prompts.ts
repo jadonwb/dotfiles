@@ -23,6 +23,8 @@ You are running inside Antigravity (\`agy acp\`) as the \`lead\` agent for OpenC
   - \`opencode_worker\` always runs asynchronously in the background and returns
     immediately with \`sessionID\`. Continue other independent work or end your
     turn to wait for OpenCode's \`<background-result>\` notification; do not poll.
+- To move the OpenCode session to another directory or git worktree, call
+  \`opencode_move_session\` with the target absolute \`directory\`.
 `.trim()
 
 export function loadSystemPromptAppend(agent: string): string | undefined {
