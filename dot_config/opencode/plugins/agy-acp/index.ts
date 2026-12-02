@@ -221,8 +221,14 @@ function buildPlainTextHandoff(prompt: readonly any[], startIndex = 0): string {
       text = msg.content.trim()
     } else if (Array.isArray(msg.content)) {
       text = msg.content
-        .filter((p: any) => p?.type === "text" && typeof p.text === "string")
-        .map((p: any) => p.text)
+        .map((p: any) => {
+          if (p?.type === "text" && typeof p.text === "string") return p.text
+          if (p?.type === "tool-call" && typeof p.toolName === "string") {
+            return `[Ran ${p.toolName}]`
+          }
+          return ""
+        })
+        .filter(Boolean)
         .join("\n")
         .trim()
     }
