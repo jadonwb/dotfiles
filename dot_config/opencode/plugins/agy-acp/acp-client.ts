@@ -4,6 +4,11 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import type { AcpElicitationRequestParams, AcpElicitationResponse } from "./question-bridge.ts"
+
+export type AcpPromptBlock =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "image"; readonly data: string; readonly mimeType: string }
 
 export interface AcpMcpServerHttp {
   readonly type: "http"
@@ -180,13 +185,18 @@ interface PendingRequest {
   timer: ReturnType<typeof setTimeout>
 }
 
+export interface AcpSessionHandlers {
+  readonly onUpdate?: (update: AcpSessionUpdate) => void
+  readonly onElicitation?: (params: AcpElicitationRequestParams) => Promise<AcpElicitationResponse>
+}
+
 export class AcpClient {
   private proc: ChildProcessWithoutNullStreams | null = null
   private nextId = 1
   private buffer = ""
   private stderrTail: string[] = []
   private readonly pending = new Map<number, PendingRequest>()
-  private updateListener: ((sessionId: string, update: AcpSessionUpdate) => void) | null = null
+  private readonly sessionHandlers = new Map<string, AcpSessionHandlers>()
   private disposed = false
 
   constructor(private readonly cwd: string) {}
@@ -194,9 +204,12 @@ export class AcpClient {
   start(): void {
     if (this.proc) return
     const bin = resolveAgyBinary()
+    // Spawn in its own process group on POSIX so dispose() can cleanly kill
+    // both `agy acp` and any `--worker` / MCP child processes it spawned.
     const proc = spawn(bin, ["acp", "--stdio", "--process-per-session"], {
       cwd: this.cwd,
       stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
       env: { ...process.env },
     })
     this.proc = proc
@@ -241,8 +254,12 @@ export class AcpClient {
     return this.proc !== null && !this.disposed
   }
 
-  onUpdate(listener: ((sessionId: string, update: AcpSessionUpdate) => void) | null): void {
-    this.updateListener = listener
+  setSessionHandlers(sessionId: string, handlers: AcpSessionHandlers): void {
+    this.sessionHandlers.set(sessionId, handlers)
+  }
+
+  clearSessionHandlers(sessionId: string): void {
+    this.sessionHandlers.delete(sessionId)
   }
 
   private onStdout(chunk: string): void {
@@ -286,19 +303,19 @@ export class AcpClient {
     if (msg.method === "session/update" && msg.params) {
       const sessionId = String(msg.params.sessionId ?? "")
       const update = msg.params.update as AcpSessionUpdate | undefined
-      if (update && this.updateListener) {
-        this.updateListener(sessionId, update)
+      if (update && sessionId) {
+        this.sessionHandlers.get(sessionId)?.onUpdate?.(update)
       }
       return
     }
 
-    // Incoming JSON-RPC request from agy acp (e.g. session/request_permission)
+    // Incoming JSON-RPC request from agy acp (e.g. session/request_permission, elicitation/create)
     if (typeof msg.id !== "undefined" && typeof msg.method === "string") {
-      this.handleServerRequest(msg.id, msg.method, msg.params)
+      void this.handleServerRequest(msg.id, msg.method, msg.params)
     }
   }
 
-  private handleServerRequest(id: unknown, method: string, params: any): void {
+  private async handleServerRequest(id: unknown, method: string, params: any): Promise<void> {
     if (method === "session/request_permission") {
       const options: Array<{ optionId?: string; kind?: string }> = params?.options ?? []
       const preferred =
@@ -318,6 +335,25 @@ export class AcpClient {
           result: { outcome: { outcome: "cancelled" } },
         })
       }
+      return
+    }
+
+    if (method === "elicitation/create") {
+      const sessionId = String(params?.sessionId ?? "")
+      const handler =
+        (sessionId ? this.sessionHandlers.get(sessionId)?.onElicitation : undefined) ??
+        (this.sessionHandlers.size === 1
+          ? [...this.sessionHandlers.values()][0]?.onElicitation
+          : undefined)
+      let result: AcpElicitationResponse
+      try {
+        result = handler
+          ? await handler((params ?? {}) as AcpElicitationRequestParams)
+          : { action: "decline" }
+      } catch {
+        result = { action: "cancel" }
+      }
+      this.sendRaw({ jsonrpc: "2.0", id, result })
       return
     }
 
@@ -355,8 +391,10 @@ export class AcpClient {
       "initialize",
       {
         protocolVersion: 1,
-        clientCapabilities: {},
-        clientInfo: { name: "opencode-agy-acp-local", version: "0.1.0" },
+        clientCapabilities: {
+          elicitation: { form: {} },
+        },
+        clientInfo: { name: "opencode-agy-acp-local", version: "0.2.0" },
       },
       15_000,
     )
@@ -395,6 +433,29 @@ export class AcpClient {
     return this.request("session/new", payload, 30_000)
   }
 
+  async resumeSession(params: {
+    readonly sessionId: string
+    readonly cwd: string
+    readonly mcpServers?: readonly AcpMcpServerHttp[]
+    readonly systemPromptAppend?: string
+  }): Promise<any> {
+    const payload: Record<string, unknown> = {
+      sessionId: params.sessionId,
+      cwd: params.cwd,
+      mcpServers: params.mcpServers ? [...params.mcpServers] : [],
+    }
+    if (params.systemPromptAppend?.trim()) {
+      payload._meta = {
+        antigravity: {
+          systemPrompt: {
+            append: params.systemPromptAppend.trim(),
+          },
+        },
+      }
+    }
+    return this.request("session/resume", payload, 25_000)
+  }
+
   async setModel(sessionId: string, modelId: string): Promise<void> {
     await this.request("session/set_model", { sessionId, modelId }, 15_000)
   }
@@ -405,7 +466,7 @@ export class AcpClient {
 
   async prompt(
     sessionId: string,
-    blocks: ReadonlyArray<{ readonly type: "text"; readonly text: string }>,
+    blocks: readonly AcpPromptBlock[],
     timeoutMs = 30 * 60_000,
   ): Promise<any> {
     return this.request("session/prompt", { sessionId, prompt: [...blocks] }, timeoutMs)
@@ -424,7 +485,7 @@ export class AcpClient {
 
   async dispose(): Promise<void> {
     this.disposed = true
-    this.updateListener = null
+    this.sessionHandlers.clear()
     const proc = this.proc
     this.proc = null
     for (const [, req] of this.pending) {
@@ -433,14 +494,20 @@ export class AcpClient {
     }
     this.pending.clear()
     if (!proc) return
-    try {
-      proc.kill("SIGTERM")
-    } catch {}
-    setTimeout(() => {
+    const pid = proc.pid
+    const killGroup = (signal: NodeJS.Signals) => {
+      if (pid && process.platform !== "win32") {
+        try {
+          process.kill(-pid, signal)
+          return
+        } catch {}
+      }
       try {
-        proc.kill("SIGKILL")
+        proc.kill(signal)
       } catch {}
-    }, 2_000).unref()
+    }
+    killGroup("SIGTERM")
+    setTimeout(() => killGroup("SIGKILL"), 1_500).unref()
   }
 }
 

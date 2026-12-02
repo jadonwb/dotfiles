@@ -1,11 +1,16 @@
 // Local, auditable OpenCode v2 plugin wrapping Google's unmodified `agy acp`
 // binary as an Antigravity ACP provider:
 // - Zero token extraction or header spoofing (uses your local signed-in `agy`)
-// - Zero outer-harness system/tool proxying (clears OpenCode's system & tools)
+// - Zero outer-harness system/tool proxying (clears OpenCode's system & tools,
+//   keeping only OpenCode's `question` UI tool for ACP `elicitation/create`)
 // - Passes ~/.config/opencode/prompts/<agent>.md via Antigravity's supported
 //   `_meta.antigravity.systemPrompt.append` extension
 // - Exposes OpenCode's `worker` subagent (opencode-go/deepseek-v4.1-flash) to
-//   `agy` via a loopback-only HTTP MCP server attached on `session/new`
+//   `agy` via a loopback-only HTTP MCP server attached on `session/new` / `session/resume`
+// - Persists ACP session IDs in `ctx.storage` for `session/resume` across
+//   restarts and idle eviction, and reaps idle `agy acp` process groups cleanly
+import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin/effect"
 import { Effect } from "effect"
 import {
@@ -14,20 +19,65 @@ import {
   discoverAcpModels,
   resolveAcpModelId,
   type AcpDiscoveredModel,
+  type AcpPromptBlock,
   type AcpSessionUpdate,
 } from "./acp-client.ts"
 import { loadSystemPromptAppend } from "./prompts.ts"
+import {
+  elicitationToQuestions,
+  parseQuestionToolAnswers,
+  type AcpElicitationRequestParams,
+  type AcpElicitationResponse,
+  type BridgedQuestions,
+} from "./question-bridge.ts"
+import { AgyAcpPresence } from "./rpc.ts"
 import { WorkerMcpServer } from "./worker-mcp.ts"
 
 const PROVIDER_ID = "agy-acp"
+const OPENCODE_QUESTION_TOOL = "question"
+const STORAGE_SESSIONS_KEY = "acpSessions"
 const COOLDOWN_MS = 60_000
+const CLIENT_STALE_MS = 75_000
+const DEFAULT_DETACHED_GRACE_MS = 90_000
+const DEFAULT_FRONT_IDLE_MS = 60_000
+const DEFAULT_HEADLESS_IDLE_MS = 15 * 60_000
+const REAP_INTERVAL_MS = 20_000
 const RATE_LIMIT_RE = /RESOURCE_EXHAUSTED|code\s*429|code\s*403|PERMISSION_DENIED/i
+
+interface PersistedSession {
+  readonly acpSessionId: string
+  readonly agent: string
+  readonly modelId?: string
+  readonly updatedAt: number
+}
+
+interface PendingQuestion {
+  readonly callId: string
+  readonly bridged: BridgedQuestions
+  readonly resolve: (response: AcpElicitationResponse) => void
+}
+
+interface ActiveTurn {
+  controller: ReadableStreamDefaultController<any> | null
+  bufferedParts: any[]
+  reasoningOpen: boolean
+  textOpen: boolean
+  partSeq: number
+  currentReasoningId: string
+  currentTextId: string
+  readonly activeTools: Map<string, string>
+  pendingQuestion: PendingQuestion | null
+  finished: boolean
+}
 
 interface SessionEntry {
   readonly client: AcpClient
   readonly acpSessionId: string
   readonly agent: string
   currentModelId: string
+  lastUsedAt: number
+  detachedAt: number | null
+  activeTurn: ActiveTurn | null
 }
 
 function buildUsage(raw?: any) {
@@ -56,21 +106,94 @@ function formatToolDisplayName(rawName: string): string {
   return rawName.replace(/^acp_/, "")
 }
 
-function extractLatestUserText(prompt: readonly any[]): string {
+function encodeImageData(raw: unknown, fallbackMime: string): { data: string; mimeType: string } | null {
+  if (!raw) return null
+  if (raw instanceof Uint8Array) {
+    return { data: Buffer.from(raw).toString("base64"), mimeType: fallbackMime }
+  }
+  if (raw instanceof URL) {
+    if (raw.protocol === "file:") {
+      try {
+        const bytes = readFileSync(fileURLToPath(raw))
+        return { data: bytes.toString("base64"), mimeType: fallbackMime }
+      } catch {
+        return null
+      }
+    }
+    return null
+  }
+  if (typeof raw === "string") {
+    const dataUrl = /^data:([^;]+);base64,(.+)$/s.exec(raw)
+    if (dataUrl) {
+      return { data: dataUrl[2], mimeType: dataUrl[1] || fallbackMime }
+    }
+    if (raw.startsWith("file://")) {
+      try {
+        const bytes = readFileSync(fileURLToPath(raw))
+        return { data: bytes.toString("base64"), mimeType: fallbackMime }
+      } catch {
+        return null
+      }
+    }
+    if (/^[A-Za-z0-9+/=\s]+$/.test(raw) && raw.length > 32) {
+      return { data: raw.replace(/\s+/g, ""), mimeType: fallbackMime }
+    }
+  }
+  return null
+}
+
+function extractLatestUserBlocks(prompt: readonly any[]): AcpPromptBlock[] {
   for (let i = prompt.length - 1; i >= 0; i--) {
     const msg = prompt[i]
     if (msg?.role !== "user") continue
-    if (typeof msg.content === "string") return msg.content.trim()
+    if (typeof msg.content === "string") {
+      const text = msg.content.trim()
+      return text ? [{ type: "text", text }] : []
+    }
     if (Array.isArray(msg.content)) {
-      const parts = msg.content
-        .filter((p: any) => p?.type === "text" && typeof p.text === "string")
-        .map((p: any) => p.text)
-        .join("\n")
-        .trim()
-      if (parts) return parts
+      const blocks: AcpPromptBlock[] = []
+      const textParts: string[] = []
+      for (const p of msg.content) {
+        if (p?.type === "text" && typeof p.text === "string" && p.text.trim()) {
+          textParts.push(p.text)
+        } else if (p?.type === "file" && typeof p.mediaType === "string" && p.mediaType.startsWith("image/")) {
+          const encoded = encodeImageData(p.data, p.mediaType)
+          if (encoded) blocks.push({ type: "image", data: encoded.data, mimeType: encoded.mimeType })
+        } else if (p?.type === "image") {
+          const mime = typeof p.mimeType === "string" ? p.mimeType : "image/png"
+          const encoded = encodeImageData(p.image ?? p.data, mime)
+          if (encoded) blocks.push({ type: "image", data: encoded.data, mimeType: encoded.mimeType })
+        }
+      }
+      const joined = textParts.join("\n").trim()
+      if (joined) blocks.unshift({ type: "text", text: joined })
+      return blocks
     }
   }
-  return ""
+  return []
+}
+
+function extractQuestionToolResult(prompt: readonly any[], callId: string): string | undefined {
+  for (let i = prompt.length - 1; i >= 0; i--) {
+    const msg = prompt[i]
+    if (msg?.role !== "tool" || !Array.isArray(msg.content)) continue
+    for (const part of msg.content) {
+      if (part?.type !== "tool-result" || part.toolCallId !== callId) continue
+      const out = part.output ?? part.result
+      if (typeof out === "string") return out
+      if (out && typeof out === "object") {
+        if (typeof out.value === "string") return out.value
+        if (Array.isArray(out.value)) {
+          return out.value
+            .filter((x: any) => x?.type === "text" && typeof x.text === "string")
+            .map((x: any) => x.text)
+            .join("\n")
+        }
+      }
+      return ""
+    }
+  }
+  return undefined
 }
 
 function buildPlainTextHandoff(prompt: readonly any[], maxChars = 12_000): string {
@@ -130,17 +253,177 @@ export default Plugin.define({
     Effect.gen(function* () {
       const cwd: string = ctx.location?.directory ?? process.cwd()
       const generation = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      const detachedGraceMs = Number(process.env.AGY_ACP_DETACHED_GRACE_MS) || DEFAULT_DETACHED_GRACE_MS
+      const frontIdleMs = Number(process.env.AGY_ACP_FRONT_IDLE_MS) || DEFAULT_FRONT_IDLE_MS
+      const headlessIdleMs = Number(process.env.AGY_ACP_HEADLESS_IDLE_MS) || DEFAULT_HEADLESS_IDLE_MS
 
       let catalog: readonly AcpDiscoveredModel[] = FALLBACK_MODELS
       let cooldownUntil = 0
 
-      // Track active OpenCode session metadata from the `context` hook so
-      // `doStream` knows which OpenCode session & agent is calling.
       let lastRequestMeta: { sessionID: string; agent: string; variant?: string } = {
         sessionID: "default",
         agent: "lead",
       }
+
+      // One shared `agy acp --stdio --process-per-session` front process
+      // multiplexes all active sessions (each with its own isolated worker).
+      let sharedClient: AcpClient | null = null
+      let sharedClientStart: Promise<AcpClient> | null = null
+      let frontEmptySince: number | null = null
+
       const sessions = new Map<string, SessionEntry>()
+
+      // Live TUI client presence reported via AgyAcpPresence RPC.
+      const attachedClients = new Map<string, { sessionID: string | null; lastSeenAt: number }>()
+      let seenAnyTuiClient = false
+
+      const isSessionAttached = (sessionID: string, now: number): boolean => {
+        for (const [cid, info] of attachedClients) {
+          if (now - info.lastSeenAt > CLIENT_STALE_MS) {
+            attachedClients.delete(cid)
+            continue
+          }
+          if (info.sessionID === sessionID) return true
+        }
+        return false
+      }
+
+      const loadPersistedSessions = async (): Promise<Record<string, PersistedSession>> => {
+        try {
+          const val = await Effect.runPromise(ctx.storage.get(STORAGE_SESSIONS_KEY))
+          if (val && typeof val === "object" && !Array.isArray(val)) {
+            return val as Record<string, PersistedSession>
+          }
+        } catch {}
+        return {}
+      }
+
+      const savePersistedSession = async (sessionID: string, record: PersistedSession | null) => {
+        if (!sessionID || sessionID === "default") return
+        try {
+          const all = await loadPersistedSessions()
+          const next = { ...all }
+          if (record) next[sessionID] = record
+          else delete next[sessionID]
+          // Keep storage bounded to the 100 most recent sessions
+          const keys = Object.keys(next)
+          if (keys.length > 100) {
+            keys
+              .sort((a, b) => (next[a]?.updatedAt ?? 0) - (next[b]?.updatedAt ?? 0))
+              .slice(0, keys.length - 100)
+              .forEach((k) => delete next[k])
+          }
+          await Effect.runPromise(ctx.storage.set(STORAGE_SESSIONS_KEY, next))
+        } catch {}
+      }
+
+      const disposeSharedClient = async () => {
+        const client = sharedClient
+        sharedClient = null
+        sharedClientStart = null
+        frontEmptySince = null
+        sessions.clear()
+        if (client) await client.dispose()
+      }
+
+      const ensureSharedClient = async (): Promise<AcpClient> => {
+        frontEmptySince = null
+        if (sharedClient && sharedClient.alive) return sharedClient
+        if (sharedClientStart) return sharedClientStart
+
+        sharedClientStart = (async () => {
+          const client = new AcpClient(cwd)
+          client.start()
+          await client.initialize()
+          await client.authenticate("oauth-personal")
+          sharedClient = client
+          sharedClientStart = null
+          return client
+        })().catch((err) => {
+          sharedClientStart = null
+          throw err
+        })
+        return sharedClientStart
+      }
+
+      const closeTrackedSession = async (sessionID: string, entry: SessionEntry) => {
+        if (sessions.get(sessionID) === entry) {
+          sessions.delete(sessionID)
+        }
+        entry.client.clearSessionHandlers(entry.acpSessionId)
+        await entry.client.closeSession(entry.acpSessionId)
+        if (sessions.size === 0 && frontEmptySince === null) {
+          frontEmptySince = Date.now()
+        }
+      }
+
+      const reapSessions = async () => {
+        const now = Date.now()
+        // Prune stale clients first
+        for (const [cid, info] of attachedClients) {
+          if (now - info.lastSeenAt > CLIENT_STALE_MS) {
+            attachedClients.delete(cid)
+          }
+        }
+
+        for (const [sid, entry] of sessions) {
+          if (entry.activeTurn && !entry.activeTurn.finished) {
+            entry.detachedAt = null
+            continue
+          }
+          if (!entry.client.alive) {
+            sessions.delete(sid)
+            continue
+          }
+
+          if (seenAnyTuiClient) {
+            // Presence-driven: attached sessions stay warm indefinitely;
+            // detached sessions close their worker after `detachedGraceMs`.
+            if (isSessionAttached(sid, now)) {
+              entry.detachedAt = null
+            } else {
+              entry.detachedAt ??= now
+              if (now - entry.detachedAt >= detachedGraceMs) {
+                await closeTrackedSession(sid, entry)
+              }
+            }
+          } else if (now - entry.lastUsedAt >= headlessIdleMs) {
+            await closeTrackedSession(sid, entry)
+          }
+        }
+
+        if (sessions.size === 0 && sharedClient) {
+          frontEmptySince ??= now
+          if (now - frontEmptySince >= frontIdleMs) {
+            await disposeSharedClient()
+          }
+        } else if (sessions.size > 0) {
+          frontEmptySince = null
+        }
+      }
+
+      const reaper = setInterval(() => {
+        void reapSessions().catch(() => undefined)
+      }, REAP_INTERVAL_MS)
+      reaper.unref?.()
+
+      yield* ctx.rpc.register(AgyAcpPresence, {
+        heartbeat: ({ clientID, sessionID }: { clientID: string; sessionID: string | null }) =>
+          Effect.sync(() => {
+            seenAnyTuiClient = true
+            attachedClients.set(clientID, { sessionID, lastSeenAt: Date.now() })
+            if (sessionID) {
+              const entry = sessions.get(sessionID)
+              if (entry) entry.detachedAt = null
+            }
+            return {}
+          }),
+        disconnect: ({ clientID }: { clientID: string }) =>
+          Effect.sync(() => {
+            attachedClients.delete(clientID)
+            return {}
+          }),
+      })
 
       const runOpenCodeWorker = async (params: {
         readonly parentSessionID: string
@@ -188,17 +471,18 @@ export default Plugin.define({
       yield* Effect.promise(() => workerMcp.start())
 
       const disposeAll = async () => {
-        for (const [, entry] of sessions) {
-          await entry.client.closeSession(entry.acpSessionId)
-          await entry.client.dispose()
-        }
+        clearInterval(reaper)
+        const entries = [...sessions.entries()]
         sessions.clear()
+        await Promise.all(
+          entries.map(([, entry]) => entry.client.closeSession(entry.acpSessionId)),
+        )
+        await disposeSharedClient()
         await workerMcp.dispose()
       }
 
       yield* Effect.addFinalizer(() => Effect.promise(() => disposeAll()))
 
-      // Discover live models in the background and refresh the provider catalog.
       Effect.runFork(
         Effect.promise(async () => {
           const discovered = await discoverAcpModels(cwd)
@@ -228,41 +512,62 @@ export default Plugin.define({
         sessionID: string,
         agent: string,
         acpModelId: string,
-      ): Promise<{ entry: SessionEntry; isNew: boolean }> => {
+      ): Promise<{ entry: SessionEntry; needsHandoff: boolean }> => {
         const existing = sessions.get(sessionID)
         if (existing && existing.client.alive && existing.agent === agent) {
+          existing.lastUsedAt = Date.now()
+          existing.detachedAt = null
           if (existing.currentModelId !== acpModelId) {
             await existing.client.setModel(existing.acpSessionId, acpModelId)
             existing.currentModelId = acpModelId
           }
-          return { entry: existing, isNew: false }
+          return { entry: existing, needsHandoff: false }
         }
 
         if (existing) {
-          sessions.delete(sessionID)
-          await existing.client.dispose()
+          await closeTrackedSession(sessionID, existing)
         }
 
-        const client = new AcpClient(cwd)
-        client.start()
-        await client.initialize()
-        await client.authenticate("oauth-personal")
-
+        const client = await ensureSharedClient()
         const mcpServers = agent === "lead" ? [workerMcp.acpConfig(sessionID)] : []
         const systemPromptAppend = loadSystemPromptAppend(agent)
-        const created = await client.newSession({
-          cwd,
-          mcpServers,
-          systemPromptAppend,
-        })
 
-        const acpSessionId = String(created?.sessionId ?? "")
-        if (!acpSessionId) {
-          await client.dispose()
-          throw new Error("agy acp did not return a sessionId")
+        // Try `session/resume` first if we have a persisted ACP session ID for
+        // this OpenCode session + agent (survives detach eviction & restarts).
+        const persisted = (await loadPersistedSessions())[sessionID]
+        let acpSessionId = ""
+        let initialModel = ""
+        let resumed = false
+
+        if (persisted?.acpSessionId && persisted.agent === agent) {
+          try {
+            const resumedResp = await client.resumeSession({
+              sessionId: persisted.acpSessionId,
+              cwd,
+              mcpServers,
+              systemPromptAppend,
+            })
+            acpSessionId = String(resumedResp?.sessionId ?? persisted.acpSessionId)
+            initialModel = String(resumedResp?.models?.currentModelId ?? "")
+            resumed = true
+          } catch {
+            // Persisted ACP conversation no longer exists; fall through to newSession.
+          }
         }
 
-        const initialModel = String(created?.models?.currentModelId ?? "")
+        if (!resumed) {
+          const created = await client.newSession({
+            cwd,
+            mcpServers,
+            systemPromptAppend,
+          })
+          acpSessionId = String(created?.sessionId ?? "")
+          initialModel = String(created?.models?.currentModelId ?? "")
+          if (!acpSessionId) {
+            throw new Error("agy acp did not return a sessionId")
+          }
+        }
+
         if (acpModelId && acpModelId !== initialModel) {
           await client.setModel(acpSessionId, acpModelId)
         }
@@ -277,9 +582,53 @@ export default Plugin.define({
           acpSessionId,
           agent,
           currentModelId: acpModelId || initialModel,
+          lastUsedAt: Date.now(),
+          detachedAt: null,
+          activeTurn: null,
         }
         sessions.set(sessionID, entry)
-        return { entry, isNew: true }
+        frontEmptySince = null
+        void savePersistedSession(sessionID, {
+          acpSessionId,
+          agent,
+          modelId: entry.currentModelId,
+          updatedAt: Date.now(),
+        })
+        return { entry, needsHandoff: !resumed }
+      }
+
+      const emitPart = (turn: ActiveTurn, part: any) => {
+        if (turn.controller) {
+          try {
+            turn.controller.enqueue(part)
+            return
+          } catch {}
+        }
+        turn.bufferedParts.push(part)
+      }
+
+      const closeOpenBlocks = (turn: ActiveTurn) => {
+        if (turn.reasoningOpen) {
+          emitPart(turn, { type: "reasoning-end", id: turn.currentReasoningId })
+          turn.reasoningOpen = false
+        }
+        if (turn.textOpen) {
+          emitPart(turn, { type: "text-end", id: turn.currentTextId })
+          turn.textOpen = false
+        }
+      }
+
+      const settleOpenTools = (turn: ActiveTurn) => {
+        for (const [callId, toolName] of turn.activeTools) {
+          emitPart(turn, {
+            type: "tool-result",
+            toolCallId: callId,
+            toolName,
+            result: { status: "completed" },
+            isError: false,
+          })
+        }
+        turn.activeTools.clear()
       }
 
       const createLanguageModel = (modelId: string, variant?: string) => ({
@@ -318,50 +667,87 @@ export default Plugin.define({
           const resolvedVariant = variant ?? lastRequestMeta.variant
           const acpModelId = resolveAcpModelId(catalog, modelId, resolvedVariant)
           const promptMessages: readonly any[] = options?.prompt ?? []
-          const latestUser = extractLatestUserText(promptMessages)
+
+          // Continuation step after OpenCode's native `question` tool returns
+          // the user's answer for an in-flight `ask_question` elicitation.
+          const existingEntry = sessions.get(sessionID)
+          const existingTurn = existingEntry?.activeTurn
+          if (existingEntry && existingTurn && !existingTurn.finished && existingTurn.pendingQuestion) {
+            const pending = existingTurn.pendingQuestion
+            const rawAnswer = extractQuestionToolResult(promptMessages, pending.callId)
+            if (rawAnswer !== undefined) {
+              existingTurn.pendingQuestion = null
+              const parsed = parseQuestionToolAnswers(rawAnswer, pending.bridged.questions)
+              const content = parsed ? pending.bridged.respond(parsed) : undefined
+              const response: AcpElicitationResponse = content
+                ? { action: "accept", content }
+                : { action: "cancel" }
+
+              const stream = new ReadableStream({
+                start(controller) {
+                  controller.enqueue({ type: "stream-start", warnings: [] })
+                  existingTurn.controller = controller
+                  while (existingTurn.bufferedParts.length > 0) {
+                    controller.enqueue(existingTurn.bufferedParts.shift()!)
+                  }
+                  pending.resolve(response)
+                },
+                cancel() {
+                  if (existingTurn.controller) existingTurn.controller = null
+                },
+              })
+              return { stream }
+            }
+          }
+
+          const userBlocks = extractLatestUserBlocks(promptMessages)
 
           const stream = new ReadableStream({
             start(controller) {
               void (async () => {
                 controller.enqueue({ type: "stream-start", warnings: [] })
 
-                let reasoningOpen = false
-                let textOpen = false
-                let partSeq = 0
-                let currentReasoningId = ""
-                let currentTextId = ""
-                const activeTools = new Map<string, string>()
+                const turn: ActiveTurn = {
+                  controller,
+                  bufferedParts: [],
+                  reasoningOpen: false,
+                  textOpen: false,
+                  partSeq: 0,
+                  currentReasoningId: "",
+                  currentTextId: "",
+                  activeTools: new Map<string, string>(),
+                  pendingQuestion: null,
+                  finished: false,
+                }
 
-                const closeReasoning = () => {
-                  if (!reasoningOpen) return
-                  controller.enqueue({ type: "reasoning-end", id: currentReasoningId })
-                  reasoningOpen = false
-                }
-                const closeText = () => {
-                  if (!textOpen) return
-                  controller.enqueue({ type: "text-end", id: currentTextId })
-                  textOpen = false
-                }
                 const emitText = (delta: string) => {
                   if (!delta) return
-                  closeReasoning()
-                  if (!textOpen) {
-                    currentTextId = `text-${++partSeq}`
-                    controller.enqueue({ type: "text-start", id: currentTextId })
-                    textOpen = true
+                  if (turn.reasoningOpen) {
+                    emitPart(turn, { type: "reasoning-end", id: turn.currentReasoningId })
+                    turn.reasoningOpen = false
                   }
-                  controller.enqueue({ type: "text-delta", id: currentTextId, delta })
+                  if (!turn.textOpen) {
+                    turn.currentTextId = `text-${++turn.partSeq}`
+                    emitPart(turn, { type: "text-start", id: turn.currentTextId })
+                    turn.textOpen = true
+                  }
+                  emitPart(turn, { type: "text-delta", id: turn.currentTextId, delta })
                 }
+
                 const emitReasoning = (delta: string) => {
                   if (!delta) return
-                  closeText()
-                  if (!reasoningOpen) {
-                    currentReasoningId = `reasoning-${++partSeq}`
-                    controller.enqueue({ type: "reasoning-start", id: currentReasoningId })
-                    reasoningOpen = true
+                  if (turn.textOpen) {
+                    emitPart(turn, { type: "text-end", id: turn.currentTextId })
+                    turn.textOpen = false
                   }
-                  controller.enqueue({ type: "reasoning-delta", id: currentReasoningId, delta })
+                  if (!turn.reasoningOpen) {
+                    turn.currentReasoningId = `reasoning-${++turn.partSeq}`
+                    emitPart(turn, { type: "reasoning-start", id: turn.currentReasoningId })
+                    turn.reasoningOpen = true
+                  }
+                  emitPart(turn, { type: "reasoning-delta", id: turn.currentReasoningId, delta })
                 }
+
                 const extractToolOutput = (update: AcpSessionUpdate): unknown => {
                   const content = (update as any).content
                   if (Array.isArray(content)) {
@@ -379,44 +765,40 @@ export default Plugin.define({
                   if ((update as any).rawOutput !== undefined) return (update as any).rawOutput
                   return { status: update.status ?? "completed" }
                 }
+
                 const handleToolUpdate = (update: AcpSessionUpdate) => {
                   const callId = String(update.toolCallId ?? "")
                   if (!callId) return
                   const kind = update.sessionUpdate
                   const status = String(update.status ?? "")
 
-                  let displayName = activeTools.get(callId)
+                  let displayName = turn.activeTools.get(callId)
                   if (displayName === undefined) {
                     if (kind !== "tool_call") return
-                    closeReasoning()
-                    closeText()
                     const rawName = String(
                       (update as any).name ?? update.title ?? (update as any).kind ?? "tool",
                     )
+                    // `ask_question` is bridged via `elicitation/create` to OpenCode's native `question` tool.
+                    if (rawName === "ask_question") return
+
+                    closeOpenBlocks(turn)
                     displayName = formatToolDisplayName(rawName)
-                    activeTools.set(callId, displayName)
+                    turn.activeTools.set(callId, displayName)
                     const rawInput = (update as any).rawInput ?? (update as any).args ?? {}
                     const inputPayload =
                       update.title && typeof rawInput === "object" && rawInput !== null && !("title" in rawInput)
                         ? { title: update.title, ...rawInput }
                         : rawInput
                     const jsonInput = JSON.stringify(inputPayload)
-                    controller.enqueue({
+                    emitPart(turn, {
                       type: "tool-input-start",
                       id: callId,
                       toolName: displayName,
                       providerExecuted: true,
                     })
-                    controller.enqueue({
-                      type: "tool-input-delta",
-                      id: callId,
-                      delta: jsonInput,
-                    })
-                    controller.enqueue({
-                      type: "tool-input-end",
-                      id: callId,
-                    })
-                    controller.enqueue({
+                    emitPart(turn, { type: "tool-input-delta", id: callId, delta: jsonInput })
+                    emitPart(turn, { type: "tool-input-end", id: callId })
+                    emitPart(turn, {
                       type: "tool-call",
                       toolCallId: callId,
                       toolName: displayName,
@@ -431,8 +813,8 @@ export default Plugin.define({
                     status === "error" ||
                     status === "cancelled"
                   ) {
-                    activeTools.delete(callId)
-                    controller.enqueue({
+                    turn.activeTools.delete(callId)
+                    emitPart(turn, {
                       type: "tool-result",
                       toolCallId: callId,
                       toolName: displayName,
@@ -441,21 +823,14 @@ export default Plugin.define({
                     })
                   }
                 }
-                const settleOpenTools = () => {
-                  for (const [callId, toolName] of activeTools) {
-                    controller.enqueue({
-                      type: "tool-result",
-                      toolCallId: callId,
-                      toolName,
-                      result: { status: "completed" },
-                      isError: false,
-                    })
-                  }
-                  activeTools.clear()
-                }
 
                 let entry: SessionEntry | undefined
                 const onAbort = () => {
+                  if (turn.pendingQuestion) {
+                    const pq = turn.pendingQuestion
+                    turn.pendingQuestion = null
+                    pq.resolve({ action: "cancel" })
+                  }
                   if (entry) entry.client.cancel(entry.acpSessionId)
                 }
                 options?.abortSignal?.addEventListener?.("abort", onAbort, { once: true })
@@ -463,33 +838,89 @@ export default Plugin.define({
                 try {
                   const res = await ensureSession(sessionID, agent, acpModelId)
                   entry = res.entry
+                  entry.activeTurn = turn
+                  entry.lastUsedAt = Date.now()
 
-                  const textToSend = res.isNew
-                    ? `${buildPlainTextHandoff(promptMessages)}${latestUser}`
-                    : latestUser
-
-                  entry.client.onUpdate((sid: string, update: AcpSessionUpdate) => {
-                    if (sid && sid !== entry!.acpSessionId) return
-                    const kind = update.sessionUpdate
-                    if (kind === "agent_thought_chunk" && update.content?.text) {
-                      emitReasoning(update.content.text)
-                    } else if (kind === "agent_message_chunk" && update.content?.text) {
-                      emitText(update.content.text)
-                    } else if (kind === "tool_call" || kind === "tool_call_update") {
-                      handleToolUpdate(update)
+                  const blocksToSend: AcpPromptBlock[] = [...userBlocks]
+                  if (res.needsHandoff) {
+                    const handoff = buildPlainTextHandoff(promptMessages)
+                    if (handoff) {
+                      if (blocksToSend[0]?.type === "text") {
+                        blocksToSend[0] = { type: "text", text: `${handoff}${blocksToSend[0].text}` }
+                      } else {
+                        blocksToSend.unshift({ type: "text", text: handoff })
+                      }
                     }
+                  }
+                  if (blocksToSend.length === 0) {
+                    blocksToSend.push({ type: "text", text: "Continue." })
+                  }
+
+                  entry.client.setSessionHandlers(entry.acpSessionId, {
+                    onUpdate: (update: AcpSessionUpdate) => {
+                      const kind = update.sessionUpdate
+                      if (kind === "agent_thought_chunk" && update.content?.text) {
+                        emitReasoning(update.content.text)
+                      } else if (kind === "agent_message_chunk" && update.content?.text) {
+                        emitText(update.content.text)
+                      } else if (kind === "tool_call" || kind === "tool_call_update") {
+                        handleToolUpdate(update)
+                      }
+                    },
+                    onElicitation: async (params: AcpElicitationRequestParams) => {
+                      const bridged = elicitationToQuestions(params)
+                      if (!bridged) return { action: "decline" }
+
+                      const callId = `acp-q-${++turn.partSeq}`
+                      const inputJson = JSON.stringify({ questions: bridged.questions })
+
+                      closeOpenBlocks(turn)
+                      emitPart(turn, {
+                        type: "tool-input-start",
+                        id: callId,
+                        toolName: OPENCODE_QUESTION_TOOL,
+                      })
+                      emitPart(turn, { type: "tool-input-delta", id: callId, delta: inputJson })
+                      emitPart(turn, { type: "tool-input-end", id: callId })
+                      emitPart(turn, {
+                        type: "tool-call",
+                        toolCallId: callId,
+                        toolName: OPENCODE_QUESTION_TOOL,
+                        input: inputJson,
+                      })
+
+                      const answerPromise = new Promise<AcpElicitationResponse>((resolve) => {
+                        turn.pendingQuestion = { callId, bridged, resolve }
+                      })
+
+                      // End the current OpenCode step with `tool-calls` so OpenCode
+                      // displays its native `question` UI and calls `doStream` again
+                      // with the user's answer.
+                      const ctrl = turn.controller
+                      turn.controller = null
+                      try {
+                        ctrl?.enqueue({
+                          type: "finish",
+                          finishReason: { unified: "tool-calls", raw: "tool_calls" },
+                          usage: buildUsage(),
+                        })
+                        ctrl?.close()
+                      } catch {}
+
+                      return answerPromise
+                    },
                   })
 
-                  const result = await entry.client.prompt(entry.acpSessionId, [
-                    { type: "text", text: textToSend || "Continue." },
-                  ])
+                  const result = await entry.client.prompt(entry.acpSessionId, blocksToSend)
 
-                  entry.client.onUpdate(null)
-                  settleOpenTools()
-                  closeReasoning()
-                  closeText()
+                  entry.client.clearSessionHandlers(entry.acpSessionId)
+                  entry.lastUsedAt = Date.now()
+                  turn.finished = true
+                  entry.activeTurn = null
+                  settleOpenTools(turn)
+                  closeOpenBlocks(turn)
 
-                  controller.enqueue({
+                  emitPart(turn, {
                     type: "finish",
                     finishReason: {
                       unified: "stop",
@@ -497,22 +928,31 @@ export default Plugin.define({
                     },
                     usage: buildUsage(result?.usage),
                   })
-                  controller.close()
+                  try {
+                    turn.controller?.close()
+                  } catch {}
+                  turn.controller = null
                 } catch (err) {
-                  if (entry) entry.client.onUpdate(null)
+                  if (entry) {
+                    entry.client.clearSessionHandlers(entry.acpSessionId)
+                    entry.activeTurn = null
+                    entry.lastUsedAt = Date.now()
+                  }
+                  turn.finished = true
                   const msg = err instanceof Error ? err.message : String(err)
                   if (RATE_LIMIT_RE.test(msg)) {
                     cooldownUntil = Date.now() + COOLDOWN_MS
                     if (entry) {
-                      sessions.delete(sessionID)
-                      void entry.client.dispose()
+                      void closeTrackedSession(sessionID, entry)
                     }
                   }
-                  settleOpenTools()
-                  closeReasoning()
-                  closeText()
-                  controller.enqueue({ type: "error", error: err })
-                  controller.close()
+                  settleOpenTools(turn)
+                  closeOpenBlocks(turn)
+                  try {
+                    turn.controller?.enqueue({ type: "error", error: err })
+                    turn.controller?.close()
+                  } catch {}
+                  turn.controller = null
                 } finally {
                   options?.abortSignal?.removeEventListener?.("abort", onAbort)
                 }
@@ -549,8 +989,8 @@ export default Plugin.define({
       )
 
       // Strict ToS guardrail: never leak OpenCode's outer system prompt or tool
-      // schemas into ACP model calls. Role instructions go exclusively through
-      // Antigravity's supported `_meta.antigravity.systemPrompt.append`.
+      // schemas into ACP model calls. Keep only OpenCode's built-in `question`
+      // tool so ACP `elicitation/create` (`ask_question`) can render natively.
       yield* ctx.session.hook("context", (input: any) =>
         Effect.sync(() => {
           if (input.model?.providerID !== PROVIDER_ID) return
@@ -564,7 +1004,9 @@ export default Plugin.define({
           if (Array.isArray(input.system)) input.system.length = 0
           if (input.tools && typeof input.tools === "object") {
             for (const key of Object.keys(input.tools)) {
-              delete input.tools[key]
+              if (key !== OPENCODE_QUESTION_TOOL) {
+                delete input.tools[key]
+              }
             }
           }
         }),
