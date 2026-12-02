@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "pdf": {
+      "command": "pdf-mcp",
+      "args": []
+    },
+    "browse": {
+      "command": "browse",
+      "args": ["mcp"],
+      "env": {
+        "OPENCODE_BROWSER_RUNTIME": "auto-update"
+      }
+    },
+    "memory": {
+      "command": "personal-memory",
+      "args": ["mcp"]
+    }
+  }
+}

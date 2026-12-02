@@ -20,6 +20,7 @@ export default {
     // "context" is the agent-loop request hook: it runs immediately before the
     // model call, with the assembled system parts of that request.
     const registration = await ctx.session.hook("context", (event) => {
+      if (event.model?.providerID === "agy-acp") return
       if (!AGENTS.has(event.agent)) return
       const text = prompt(event.agent)
       if (!text) return
