@@ -47,21 +47,30 @@ diff --git a/shell/plugins/lock/Service.qml b/shell/plugins/lock/Service.qml
 index a02708e05..ac47cd95a 100644
 --- a/shell/plugins/lock/Service.qml
 +++ b/shell/plugins/lock/Service.qml
-@@ -254,8 +254,14 @@ Item {
+@@ -270,14 +270,24 @@ Item {
      idleBlankTimer.restart()
    }
  
--  function runWake() {
--    if (!wakeProcess.running) wakeProcess.running = true
-+  function runWake(reason) {
-+var lockConfig = shell && shell.shellConfig && shell.shellConfig.lock ? shell.shellConfig.lock : ({})
-+if (lockRequested && reason === "pointer-motion" && lockConfig.wakeOnMouseMotion === false) {
-+  logEvent("wake-ignored: pointer-motion")
-+  return
-+}
-+if (lockRequested) logEvent("wake-requested: " + (reason || "authentication"))
-+if (!wakeProcess.running) wakeProcess.running = true
-     if (lockRequested) armBlankTimer()
+-  function runWake(delayMs) {
++  function runWake(delayMs, reason) {
++    if (typeof delayMs === "string") {
++      reason = delayMs
++      delayMs = undefined
++    }
++    var lockConfig = shell && shell.shellConfig && shell.shellConfig.lock ? shell.shellConfig.lock : ({})
++    if (lockRequested && reason === "pointer-motion" && lockConfig.wakeOnMouseMotion === false) {
++      logEvent("wake-ignored: pointer-motion")
++      return
++    }
++    if (lockRequested) logEvent("wake-requested: " + (reason || "authentication"))
+     if (lockRequested && fingerprintPaused && fingerprintResumeTimer.running
+         && FingerprintModel.spannedSleep(Date.now() - fingerprintResumeTimer.lastTickMs, fingerprintResumeTimer.interval)) {
+       fingerprintResumeTimer.stop()
+       fingerprintSleptWhilePaused = true
+       delayMs = Math.max(delayMs || 0, idleBlankTimer.resumeMs)
+     }
+     if (!wakeProcess.running) wakeProcess.running = true
+     if (lockRequested) armBlankTimer(delayMs)
      resumeFingerprint()
      nudgeFingerprint()
 @@ -349,6 +355,7 @@ Item {
