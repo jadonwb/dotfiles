@@ -55,3 +55,11 @@ o.rebind(
   })
 )
 
+-- Disable Omarchy's default Right Alt push-to-talk dictation keymap (defined
+-- in /usr/share/omarchy/default/hypr/bindings/dictation.lua), keeping ALT + SPACE.
+if o.dictation_installed() then
+  hl.unbind("ALT + Alt_R")
+  if require("default.hypr.keyboard").altgr() then
+    hl.unbind("ISO_Level3_Shift")
+  end
+end
