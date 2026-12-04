@@ -41,7 +41,6 @@
 .config/ghostty
 .config/hypr
 .config/hyprland-preview-share-picker
-.config/imv
 .config/lazygit
 .config/mimeapps.list
 .config/mise
@@ -82,7 +81,6 @@
 .config/ghostty
 .config/hypr
 .config/hyprland-preview-share-picker
-.config/imv
 .config/mimeapps.list
 .config/omarchy
 .config/omarchy-ubuntu
