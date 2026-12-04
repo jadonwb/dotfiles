@@ -1,6 +1,5 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "opencode/gemini-4-neon#low",
   "compaction": {
     "background": true,
     "auto": true,
