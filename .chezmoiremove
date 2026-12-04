@@ -14,6 +14,14 @@
 .config/opencode/tests/artifacts/project.test.mjs
 .config/opencode/tests/artifacts/store.test.mjs
 
+# Retired OpenCode agent and prompt stuff
+.config/opencode/prompts/chat.md
+.config/opencode/prompts/lead.md
+.config/opencode/prompts/worker.md
+.config/opencode/agents/lead.md
+.config/opencode/agents/worker.md
+.config/opencode/plugins/system-prompt/index.ts
+
 # SSH keys load on demand through gcr-ssh-agent; the auto-loader is retired.
 .config/systemd/user/ssh-add-auto.service
 .local/bin/ssh-add-auto

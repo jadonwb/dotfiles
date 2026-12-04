@@ -1,31 +1,23 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "default_agent": "lead",
-  // Keep 30% of the selected model's context budget free
+  "model": "opencode/gemini-4-neon#low",
   "compaction": {
     "background": true,
     "auto": true,
-    "keep": {
-      "tokens": 32000
-    },
-    "buffer": "30%"
   },
   "agents": {
     "plan": {
-      "disabled": true
+      "color": "#6660AF"
     },
     "build": {
-      "disabled": true
+      "color": "#4E7469"
     },
     "general": {
-      "disabled": true
+      "model": "opencode-go/deepseek-v4.1-flash"
     },
     "explore": {
-      "disabled": true
+      "model": "opencode-go/deepseek-v4.1-flash"
     },
-    "compaction": {
-      "model": "opencode-go/glm-5.3#max"
-    }
   },
   "mcp": {
     "servers": {
