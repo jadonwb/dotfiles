@@ -55,6 +55,12 @@ o.rebind(
   })
 )
 
+-- Hex's Annotate key is registered with the global-shortcuts portal, but
+-- Hyprland doesn't bind portal shortcuts to keys, so give F9 a real binding.
+if o.cmd_present("hex") then
+  o.bind("F9", "Annotate", "hex annotate toggle")
+end
+
 -- Disable Omarchy's default Right Alt push-to-talk dictation keymap (defined
 -- in /usr/share/omarchy/default/hypr/bindings/dictation.lua), keeping ALT + SPACE.
 if o.dictation_installed() then
