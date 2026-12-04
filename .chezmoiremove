@@ -18,6 +18,7 @@
 .config/opencode/prompts/chat.md
 .config/opencode/prompts/lead.md
 .config/opencode/prompts/worker.md
+.config/opencode/agents/chat.md
 .config/opencode/agents/lead.md
 .config/opencode/agents/worker.md
 .config/opencode/plugins/system-prompt/index.ts
