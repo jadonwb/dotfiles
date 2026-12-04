@@ -49,3 +49,6 @@
 
 # Silicon themes only existed to preview Yazi; Silicon is not installed.
 .config/silicon
+
+# imv was removed from Omarchy and replaced by Omaview.
+.config/imv
