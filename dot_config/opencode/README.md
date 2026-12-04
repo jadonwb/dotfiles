@@ -2,27 +2,11 @@
 
 ## Agents
 
-- `lead` is the default primary agent for software work. It handles direct Q&A,
-  planning, targeted reads/edits, and review while delegating broad exploration,
-  bulk implementation, and noisy build/test loops to `worker`.
-- `worker` investigates or implements and tests a bounded assignment. It runs
-  `opencode-go/deepseek-v4.1-flash` by default (with optional `#low` or `#high`
-  effort overrides from `lead`), reports directly to `lead`, and cannot launch
-  subagents.
 - `chat` is a second primary agent for everyday Q&A, research, brainstorming,
   and personal memory. Its permissions deny file edits, shell, and subagents,
   allowing only `websearch`, `webfetch`, `browse_*`, `pdf_*`, and `memory_*`.
-- OpenCode's default `build`, `plan`, `general`, and `explore` are disabled.
 
-Select the lead's model in OpenCode. To use the new guidance in an existing
-session, switch its agent to `lead` or `chat`; changing `default_agent` applies
-to new sessions.
-
-The agent files in `agents/` contain frontmatter only. A Markdown body would
-replace the provider's base prompt. The `system-prompt` plugin inserts
-`prompts/lead.md`, `prompts/worker.md`, or `prompts/chat.md` after the upstream
-base prompt on each model request. Shared safety, shell, dotfiles, and
-anti-slop guidance live in `AGENTS.md`.
+Shared safety, shell, dotfiles, and anti-slop guidance live in `AGENTS.md`.
 
 ## Skills, plugins, and memory
 
