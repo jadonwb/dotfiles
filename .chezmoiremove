@@ -60,8 +60,10 @@
 .local/bin/wezterm-mux-server
 .local/bin/wezterm-update
 .local/bin/wezterm-omarchy
+.local/bin/open-wezterm-here
 .local/share/wezterm
 .local/share/applications/wezterm.desktop
+.local/share/applications/org.wezfurlong.wezterm.desktop
 .local/share/icons/hicolor/128x128/apps/org.wezfurlong.wezterm.png
 .cache/wezterm
 .terminfo/w/wezterm
