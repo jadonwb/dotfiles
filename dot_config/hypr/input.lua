@@ -54,6 +54,34 @@ hl.config({
 -- Replace this with the same animation as the keybind workspace switch
 -- hl.gesture({ fingers = 3, direction = "horizontal", action = "workspace" })
 
+-- Focus the nearest workspace in `direction` that has windows. `direction` is
+-- +1 for the next workspace and -1 for the previous one.
+local function focus_nonempty_in_direction(direction)
+  local current = hl.get_active_workspace()
+  if current == nil or current.id == nil then
+    return
+  end
+
+  local target = nil
+  for _, workspace in ipairs(hl.get_workspaces()) do
+    if
+        workspace.id ~= nil
+        and not workspace.is_empty
+        and not workspace.special
+        and workspace.monitor == current.monitor
+    then
+      local delta = workspace.id - current.id
+      if delta * direction > 0 and (target == nil or math.abs(delta) < math.abs(target.id - current.id)) then
+        target = workspace
+      end
+    end
+  end
+
+  if target ~= nil then
+    hl.dispatch(hl.dsp.focus({ workspace = target }))
+  end
+end
+
 hl.gesture({
   fingers = 4,
   direction = "left",
@@ -76,6 +104,18 @@ hl.gesture({
   fingers = 4,
   direction = "right",
   action = function()
+    local ws = hl.get_active_workspace()
+    if ws == nil then
+      return
+    end
+
+    -- On an empty workspace, go to the nearest workspace with windows instead
+    -- of stepping through every empty one.
+    if ws.is_empty then
+      focus_nonempty_in_direction(-1)
+      return
+    end
+
     hl.dispatch(hl.dsp.focus({ workspace = "-1" }))
   end,
 })
