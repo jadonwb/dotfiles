@@ -113,7 +113,7 @@
         "removed": "$hue.red.200"
       },
       "lineNumber": {
-        "text": "#312e55",
+        "text": "#5d57a2",
         "background": {
           "added": "#132834",
           "removed": "#430930"
@@ -140,7 +140,7 @@
       "blockQuote": "#5c6296",
       "emphasis": "$hue.neutral.200",
       "strong": "$hue.neutral.200",
-      "horizontalRule": "#312e55",
+      "horizontalRule": "#5d57a2",
       "listItem": "#9ac1e5",
       "listEnumeration": "$hue.accent.200",
       "image": "$hue.interactive.200",
@@ -222,15 +222,15 @@
       },
       "cyan": "$hue.gray",
       "blue": {
-        "100": "#4b58f2",
-        "200": "#3f3bf5",
-        "300": "#3630db",
-        "400": "#2e26c1",
-        "500": "#261ba7",
-        "600": "#1e108f",
-        "700": "#160477",
-        "800": "#0f0559",
-        "900": "#08033f"
+        "100": "#525df3",
+        "200": "#4542f5",
+        "300": "#3b37da",
+        "400": "#322bc0",
+        "500": "#2920a6",
+        "600": "#21158e",
+        "700": "#180976",
+        "800": "#100758",
+        "900": "#08043e"
       },
       "purple": {
         "100": "#9458e8",
