@@ -23,6 +23,8 @@
         "composer.subagent.up": "k,up,ctrl+p",
         "composer.subagent.down": "j,down,ctrl+n",
         "session.child.first": "tab",
+        "session.tab.next": "alt+n",
+        "session.tab.previous": "alt+p",
         "session.message.user.next": "alt+shift+j",
         "session.message.user.previous": "alt+shift+k",
         "prompt.history.previous": "none",
