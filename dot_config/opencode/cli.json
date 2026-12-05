@@ -12,7 +12,7 @@
         "app.exit": "alt+q",
         "prompt.editor": "alt+t",
         "service.restart": "alt+r",
-        "command.palette.show": "ctrl+space",
+        "command.palette.show": "ctrl+p",
         "session.fork": "ctrl+f",
         "session.new": "ctrl+t,<leader>n",
         "session.tab.close": "ctrl+w,<leader>w",
