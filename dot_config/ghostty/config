@@ -2,8 +2,12 @@
 config-file = ?"~/.local/state/omarchy/current/theme/ghostty.conf"
 
 # Font
+font-family = "OpenMono"
 font-family = "OpenMono Nerd"
-font-style = Regular
+font-style = Medium
+font-style-italic = Medium Italic
+font-style-bold = Bold
+font-style-bold-italic = Bold Italic
 font-size = 9
 
 # Window
