@@ -30,21 +30,6 @@ Shared safety, shell, dotfiles, and anti-slop guidance live in `AGENTS.md`.
   that model for follow-ups to preserve KV prompt caches. Use `/chat-models` to
   configure tier/classifier models and `/chat-pin` to disable turn-1 routing on
   a session.
-- **`agy-acp` plugin:** registers the `Antigravity (ACP)` (`agy-acp/*`) provider
-  wrapping the unmodified local `agy acp --stdio --process-per-session` binary
-  (one shared front process per workspace, multiplexing per-session workers).
-  Delivers `prompts/lead.md` (and `prompts/chat.md`) via Antigravity's
-  `_meta.antigravity.systemPrompt.append`, clears OpenCode's outer `system` and
-  tool schemas on ACP requests, and exposes a loopback-only HTTP MCP server for
-  async background `worker` delegation (`opencode_worker` →
-  `opencode-go/deepseek-v4.1-flash`) and mid-turn session moves
-  (`opencode_move_session`). Bridges `ask_question` (`elicitation/create`) to
-  OpenCode's native `question` tool, forwards pasted images, persists ACP
-  session IDs in `ctx.storage` for `session/resume`, and reaps detached worker
-  processes via TUI presence heartbeats (`tui.tsx`; OpenCode Desktop GUI
-  presence is deferred). Global rules (`~/.gemini/config/AGENTS.md` →
-  `~/.agents/AGENTS.md`) and MCPs (`~/.gemini/config/mcp_config.json`) are
-  shared via chezmoi.
 - `opencode.jsonc` configures MCP servers (`pdf`, `browse`, `memory`), plugins,
   and background compaction. `cli.json` holds terminal preferences. The Neovim
   bridge provides editor control and transcript access for connected sessions.

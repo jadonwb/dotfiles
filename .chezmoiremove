@@ -44,6 +44,9 @@
 .config/opencode/plugins/model-categories/rpc.ts
 .config/opencode/plugins/model-categories/tui.ts
 
+# Retired agy-acp OpenCode plugin.
+.config/opencode/plugins/agy-acp
+
 # Yazi is uninstalled; Neovim handles file browsing.
 .config/yazi
 
