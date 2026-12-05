@@ -47,6 +47,9 @@
 # Retired agy-acp OpenCode plugin.
 .config/opencode/plugins/agy-acp
 
+# Retired cppman.cfg
+.config/cppman
+
 # Yazi is uninstalled; Neovim handles file browsing.
 .config/yazi
 
