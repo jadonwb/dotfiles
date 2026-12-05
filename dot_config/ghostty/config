@@ -8,7 +8,7 @@ font-style = Condensed Medium
 font-style-italic = Condensed Medium Italic
 font-style-bold = Condensed Bold
 font-style-bold-italic = Condensed Bold Italic
-font-size = 9
+font-size = 10
 
 # Window
 window-padding-x = 3
