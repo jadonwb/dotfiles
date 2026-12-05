@@ -5,13 +5,6 @@ fi
 # disable control flow
 stty -ixon < /dev/tty
 
-# exports for interactive shell
-export FZF_DEFAULT_OPTS="${FZF_DEFAULT_OPTS} --ansi --color=16"
-export _ZO_EXCLUDE_DIRS="/net/*:/media/*:/tmp/*"
-export MANPAGER='nvim +Man!'
-export BAT_THEME=ansi
-typeset -U PATH
-
 # Set the directory we want to store zinit and plugins
 ZINIT_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}/zinit/zinit.git"
 
@@ -32,45 +25,15 @@ zinit ice depth=1; zinit light romkatv/powerlevel10k
 # don't wait for these
 zinit light zsh-users/zsh-completions
 zinit light zsh-users/zsh-autosuggestions
-zinit light jeffreytse/zsh-vi-mode
-zinit light zsh-users/zsh-syntax-highlighting
 
 zinit ice wait lucid atload'eval "$(zoxide init --cmd cd zsh)"'
 zinit light ajeetdsouza/zoxide
 
-# refresh autosuggestion at proper place
-_zsh_tab_complete_refresh() {
-  fzf-tab-complete "$@"
-  POSTDISPLAY=
-  (( $+functions[_zsh_autosuggest_fetch] )) && _zsh_autosuggest_fetch
-  zle -R
-}
-zle -N _zsh_tab_complete_refresh
-_zsh_bind_tab_refresh() {
-  bindkey -M emacs '^I' _zsh_tab_complete_refresh
-  bindkey -M viins '^I' _zsh_tab_complete_refresh
-}
-
 zinit ice wait lucid multisrc"shell/{completion,key-bindings}.zsh"
 zinit light junegunn/fzf
-zinit ice wait lucid atload'_zsh_bind_tab_refresh'
-zinit light Aloxaf/fzf-tab
 
 # clear stale autosuggestion
-ZSH_AUTOSUGGEST_CLEAR_WIDGETS+=(expand-or-complete)
-
-# zsh vi mode
-ZVM_SYSTEM_CLIPBOARD_ENABLED=true
-
-# set highlight
-_zvm_theme_colors="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme/zsh_vi_colors.zsh"
-if [[ -r $_zvm_theme_colors ]]; then
-  source "$_zvm_theme_colors"
-else
-  ZVM_VI_HIGHLIGHT_FOREGROUND=#54473F
-  ZVM_VI_HIGHLIGHT_BACKGROUND=#D4C6B3
-fi
-unset _zvm_theme_colors
+ZSH_AUTOSUGGEST_CLEAR_WIDGETS+=(expand-or-complete _omarchy-route-complete-or-expand)
 
 # Add in snippets
 zinit ice wait lucid
@@ -84,9 +47,28 @@ zinit snippet OMZP::archlinux
 zinit ice wait lucid
 zinit snippet OMZP::command-not-found
 
-# Load completions
-autoload -Uz compinit
-compinit -C
+# Load Omarchy zsh options, emacs mode, completion, fzf widgets, and syntax highlighting
+if [[ -f /usr/share/omarchy-zsh/shell/zoptions ]]; then
+  source /usr/share/omarchy-zsh/shell/zoptions
+else
+  bindkey -e
+  autoload -Uz compinit
+  compinit -C
+  zinit light zsh-users/zsh-syntax-highlighting
+  HISTSIZE=32768
+  HISTFILE=~/.zsh_history
+  SAVEHIST=$HISTSIZE
+  setopt appendhistory sharehistory hist_ignore_space hist_ignore_all_dups hist_ignore_dups hist_reduce_blanks hist_verify
+  setopt auto_cd chase_links extended_glob interactive_comments no_hash_cmds no_hash_dirs
+  unsetopt beep
+fi
+
+# exports for interactive shell (after zoptions so MANPAGER is preserved)
+export FZF_DEFAULT_OPTS="${FZF_DEFAULT_OPTS} --ansi --color=16"
+export _ZO_EXCLUDE_DIRS="/net/*:/media/*:/tmp/*"
+export MANPAGER='nvim +Man!'
+export BAT_THEME=ansi
+typeset -U PATH
 
 # individual completions
 command -v rex >/dev/null 2>&1 && eval "$(rex completion zsh)"
@@ -97,65 +79,15 @@ zinit cdreplay -q
 eval "$(mise activate zsh)"
 
 # Keybindings
-zvm_after_init() {
-  bindkey '^p' history-search-backward
-  bindkey '^n' history-search-forward
-}
+bindkey '^p' history-search-backward
+bindkey '^n' history-search-forward
 bindkey -r '^s'
 bindkey -r '^q'
 
-bindkey '^[[Z' autosuggest-accept # Shift-Tab to accept autosuggestions
-
-# History
-HISTSIZE=10000
-HISTFILE=~/.zsh_history
-SAVEHIST=$HISTSIZE
+# Extra history options
 HISTDUP=erase
-setopt inc_append_history
-setopt appendhistory
-setopt sharehistory
-setopt hist_ignore_space
-setopt hist_ignore_all_dups
 setopt hist_save_no_dups
-setopt hist_ignore_dups
 setopt hist_find_no_dups
-
-# Expand multi-dot path prefixes (..., ...., .....) to ../.., ../../.., etc.
-# Inline function invoked via the `completer` style; no fpath/autoload needed.
-_expand_dots() {
-  local word sub
-  local patl='(#b)([^\/])..' patr='(#b)..([^\/])'
-  local repl='/..' repr='../'
-  [[ _matcher_num -gt 1 ]] && return 1
-  if [[ "$funcstack[2]" = _prefix ]]; then
-    word="$IPREFIX$PREFIX$SUFFIX"
-  else
-    word="$IPREFIX$PREFIX$SUFFIX$ISUFFIX"
-  fi
-
-  # Leave all-dots words (., .., ..., ....) to the `alias ..`..`alias ......` lines
-  [[ "$word" = *[!.]* ]] || return 1
-
-  setopt localoptions extendedglob
-  sub="$word"
-  while [[ "$sub" = *...* ]]; do
-    sub="${sub/.../../..}"
-  done
-  sub="${sub//$~patl/$match[1]$repl}"
-  sub="${sub//$~patr/$repr$match[1]}"
-  [[ "$sub" != "$word" ]] && compadd -QU -S '' "$sub"
-}
-
-# Completion styling
-zstyle ':completion:*' completer _expand_dots _complete _ignored
-zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
-zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS}"
-zstyle ':completion:*' menu no
-
-# fzf-tab
-zstyle ':fzf-tab:*' fzf-flags ${(z)FZF_DEFAULT_OPTS}
-zstyle ':fzf-tab:complete:cd:*' fzf-preview 'ls --color $realpath'
-zstyle ':fzf-tab:complete:__zoxide_z:*' fzf-preview 'ls --color $realpath'
 
 # Aliases
 
