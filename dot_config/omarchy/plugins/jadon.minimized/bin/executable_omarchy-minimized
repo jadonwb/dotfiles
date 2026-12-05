@@ -62,18 +62,7 @@ active_workspace_id() {
 # get their desktop entry name in QML; terminals and Omarchy TUIs get a label
 # here. For a terminal, that means the foreground process on the pane's tty
 # (opencode, nvim, btop), or the Omarchy script the terminal is presenting
-# (omarchy-update). Wezterm windows need `wezterm cli` because the GUI process
-# does not own the shell: its mux server does.
-
-wezterm_tty() {
-  local pid=$1 pane
-  command -v wezterm >/dev/null 2>&1 || return 0
-  pane=$(timeout 2 wezterm cli list-clients --format json 2>/dev/null |
-    jq -r --argjson pid "$pid" '.[] | select(.pid == $pid) | .focused_pane_id' | head -1)
-  [[ -n $pane && $pane != null ]] || return 0
-  timeout 2 wezterm cli list --format json 2>/dev/null |
-    jq -r --argjson pane "$pane" '.[] | select(.pane_id == $pane) | .tty_name' | head -1
-}
+# (omarchy-update).
 
 # The newest child that leads its own session on a tty is the terminal's shell.
 terminal_tty() {
@@ -175,7 +164,7 @@ command_label() {
 
 terminal_name() {
   case $1 in
-    org.wezfurlong.wezterm) printf 'WezTerm' ;;
+    little-arms) printf 'Little Arms' ;;
     foot) printf 'Foot' ;;
     Alacritty | alacritty) printf 'Alacritty' ;;
     kitty) printf 'Kitty' ;;
@@ -187,7 +176,7 @@ terminal_name() {
 
 is_terminal_class() {
   case $1 in
-    org.wezfurlong.wezterm | foot | Alacritty | alacritty | kitty | com.mitchellh.ghostty | org.gnome.Console) return 0 ;;
+    little-arms | foot | Alacritty | alacritty | kitty | com.mitchellh.ghostty | org.gnome.Console) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -196,10 +185,7 @@ is_terminal_class() {
 process_label() {
   local pid=$1 class=$2 tty fg fg_pid comm args ancestor label
   [[ -n $pid ]] || return 0
-  case $class in
-    org.wezfurlong.wezterm) tty=$(wezterm_tty "$pid") ;;
-    *) tty=$(terminal_tty "$pid") ;;
-  esac
+  tty=$(terminal_tty "$pid")
   [[ -n $tty ]] || return 0
   fg=$(foreground "$tty")
   [[ -n $fg ]] || return 0

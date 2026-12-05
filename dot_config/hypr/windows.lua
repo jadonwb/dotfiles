@@ -1,6 +1,6 @@
 hl.window_rule({
-  name = "wezterm-terminal-tag",
-  match = { class = "org.wezfurlong.wezterm" },
+  name = "little-arms-terminal-tag",
+  match = { class = "little-arms" },
   tag = "+terminal",
 })
 

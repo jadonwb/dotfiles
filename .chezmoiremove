@@ -52,3 +52,18 @@
 
 # imv was removed from Omarchy and replaced by Omaview.
 .config/imv
+
+# WezTerm is retired and replaced by Rex + Little Arms.
+.config/wezterm
+.local/bin/wezterm
+.local/bin/wezterm-gui
+.local/bin/wezterm-mux-server
+.local/bin/wezterm-update
+.local/bin/wezterm-omarchy
+.local/share/wezterm
+.local/share/applications/wezterm.desktop
+.local/share/icons/hicolor/128x128/apps/org.wezfurlong.wezterm.png
+.cache/wezterm
+.terminfo/w/wezterm
+.config/omarchy/themes/arrowlake/wezterm.json
+.config/omarchy/themes/arrowlake_light/wezterm.json

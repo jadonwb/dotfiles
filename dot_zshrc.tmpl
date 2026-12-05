@@ -89,7 +89,7 @@ autoload -Uz compinit
 compinit -C
 
 # individual completions
-eval "$(wezterm shell-completion --shell zsh)"
+command -v rex >/dev/null 2>&1 && eval "$(rex completion zsh)"
 
 zinit cdreplay -q
 
@@ -210,6 +210,3 @@ umask 007
 {{- end}}
 
 [[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
-
-# WezTerm integration
-[[ -f "$HOME/.local/share/wezterm/shell-integration.sh" ]] && source "$HOME/.local/share/wezterm/shell-integration.sh"

@@ -23,16 +23,8 @@ local minimized = (os.getenv("HOME") or "") .. "/.config/omarchy/plugins/jadon.m
 o.rebind("SUPER + M", "Minimized windows", { panel = "jadon.minimized" })
 o.rebind("SUPER + ALT + M", "Minimize window", minimized .. " minimize")
 
-o.rebind("SUPER + RETURN", "Terminal", { launch = "wezterm --config enable_tab_bar=false start --always-new-process" })
-o.rebind("SUPER + ALT + RETURN", "Persistent Terminal", function()
-  local command = "wezterm start --always-new-process --domain $(hostname)"
-
-  if not o.shell_succeeds([[pgrep -u "$(id -u)" -f '(^|/)wezterm-mux-server( |$)']]) then
-    command = command .. " --attach"
-  end
-
-  hl.exec_cmd(o.launch(command))
-end)
+o.rebind("SUPER + RETURN", "Terminal", { launch = "little-arms", focus = "^little-arms$" })
+o.rebind("SUPER + ALT + RETURN", "New Terminal Window", { launch = "little-arms" })
 
 o.rebind("SUPER + SHIFT + X", "Force Kill", [[notify-send 'click window to kill' && hyprctl kill]])
 

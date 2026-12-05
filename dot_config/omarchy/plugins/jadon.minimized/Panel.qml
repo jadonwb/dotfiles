@@ -378,7 +378,7 @@ Panel {
     var name = String(className || "").replace(/\.desktop$/i, "")
     if (name.indexOf("org.omarchy.") === 0) name = name.slice("org.omarchy.".length)
     // Reverse-DNS ids end in the thing a person calls the app:
-    // org.wezfurlong.wezterm is "wezterm".
+    // com.mitchellh.ghostty is "ghostty".
     var parts = name.split(".")
     if (parts.length > 1) name = parts[parts.length - 1]
     name = name.replace(/[-_]+/g, " ").trim()

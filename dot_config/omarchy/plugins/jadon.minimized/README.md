@@ -33,10 +33,9 @@ A thumbnail of the window, captured with `grim -T` when it is minimized and
 refreshed when the panel opens. The app name replaces the Hyprland class: GUI
 apps use their desktop entry name, Omarchy TUIs use their own (`Omarchy Update`,
 `btop`, `Omarchy Agent`), and a terminal shows what is running in its focused
-pane (`nvim`, `opencode`, `omarchy-update`). Wezterm is read through
-`wezterm cli`; other terminals use the pty's foreground process. A plain shell
-falls back to the terminal's name. The second line is origin workspace, floating
-or tiled, and how long ago it was tucked away.
+pane (`nvim`, `opencode`, `omarchy-update`) via the pty's foreground process. A
+plain shell falls back to the terminal's name. The second line is origin
+workspace, floating or tiled, and how long ago it was tucked away.
 
 ## What is remembered
 

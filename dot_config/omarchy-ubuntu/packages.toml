@@ -1,3 +1,10 @@
 # Personal packages built by the omarchy-ubuntu engine alongside Omarchy's.
 # Format: docs/porting.md in the engine. package() lives in <name>/ubuntu.sh.
 
+[little-arms]
+source = "omarchy"
+qt = true
+build_depends = ["libfontconfig-dev", "libxkbcommon-dev", "libwayland-dev", "pkgconf"]
+depends = ["libnotify-bin"]
+
+
