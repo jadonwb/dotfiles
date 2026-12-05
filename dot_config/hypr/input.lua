@@ -55,7 +55,7 @@ hl.config({
 -- hl.gesture({ fingers = 3, direction = "horizontal", action = "workspace" })
 
 hl.gesture({
-  fingers = 3,
+  fingers = 4,
   direction = "left",
   action = function()
     local ws = hl.get_active_workspace()
@@ -73,7 +73,7 @@ hl.gesture({
 })
 
 hl.gesture({
-  fingers = 3,
+  fingers = 4,
   direction = "right",
   action = function()
     hl.dispatch(hl.dsp.focus({ workspace = "-1" }))
@@ -83,15 +83,15 @@ hl.gesture({
 -- Enable touchpad gestures for moving focus (helpful on scrolling layout).
 hl.gesture({
   fingers = 3,
-  direction = "down",
+  direction = "right",
   action = function()
-    hl.dispatch(hl.dsp.focus({ direction = "u" }))
+    hl.dispatch(hl.dsp.focus({ direction = "l" }))
   end,
 })
 hl.gesture({
   fingers = 3,
-  direction = "up",
+  direction = "left",
   action = function()
-    hl.dispatch(hl.dsp.focus({ direction = "d" }))
+    hl.dispatch(hl.dsp.focus({ direction = "r" }))
   end,
 })

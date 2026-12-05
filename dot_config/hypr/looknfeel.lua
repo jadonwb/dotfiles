@@ -69,7 +69,7 @@ hl.config({
 -- https://wiki.hypr.land/Configuring/Layouts/Scrolling-Layout/
 hl.config({
   scrolling = {
-    direction = machine.hostname == "omapad" and "down" or "right",
+    direction = "right",
     column_width = 1.0,
     focus_fit_method = 0,
   },
