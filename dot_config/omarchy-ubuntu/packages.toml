@@ -7,4 +7,24 @@ qt = true
 build_depends = ["libfontconfig-dev", "libxkbcommon-dev", "libwayland-dev", "pkgconf"]
 depends = ["libnotify-bin"]
 
+[sketch]
+source = "git"
+repo = "jadonwb/sketch"
+qt = true
+depends = ["poppler-utils"]
+description = "Standalone canvas, image, and PDF annotator for Omarchy"
+
+[rmhub]
+source = "git"
+repo = "jadonwb/rmhub"
+qt = true
+depends = ["poppler-utils"]
+description = "Native Omarchy desktop client for rmfakecloud and goMarkableStream"
+
+[rmpad]
+source = "git"
+repo = "jadonwb/rmpad"
+qt = true
+description = "reMarkable graphics tablet bridge, Qt Quick app, and Omarchy widget"
+
 
