@@ -21,7 +21,6 @@
 .config/opencode/agents/chat.md
 .config/opencode/agents/lead.md
 .config/opencode/agents/worker.md
-.config/opencode/plugins/system-prompt/index.ts
 
 # SSH keys load on demand through gcr-ssh-agent; the auto-loader is retired.
 .config/systemd/user/ssh-add-auto.service
