@@ -1,5 +1,7 @@
 # OpenCode configuration
 
+UPDATEME
+
 ## Agents
 
 - `chat` is a second primary agent for everyday Q&A, research, brainstorming,
@@ -41,12 +43,6 @@ Shared safety, shell, dotfiles, and anti-slop guidance live in `AGENTS.md`.
   OpenCode's defaults are a 15% buffer (at least 16,000 tokens) and a
   15,000-token tail. The compaction model selects who writes the summary. See
   the [OpenCode compaction guide](https://opencode.ai/docs/compaction).
-- For long-running `lead` sessions, write confirmed multi-step plans to a short
-  scratch note so decisions survive compaction and workers can reference them
-  without duplicating context.
-- Keep `lead` context tight via tiered review (read full diffs for small or
-  critical changes; start with `git diff --stat` + interfaces/core hunks for
-  large mechanical changes) and concise worker reports (~1–2k tokens max).
 
 ## Verification
 
