@@ -75,6 +75,14 @@
                     "scrollDown": "alt+j"
                 }
             }
+        },
+        {
+            "package": "./plugins/prompt-toggle",
+            "options": {
+                "keys": {
+                    "toggle": "alt+space"
+                }
+            }
         }
     ],
     "animations": true,
