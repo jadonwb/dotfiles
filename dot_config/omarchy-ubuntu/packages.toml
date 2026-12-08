@@ -10,6 +10,8 @@ depends = ["libnotify-bin"]
 [sketch]
 source = "git"
 repo = "jadonwb/sketch"
+deb = "omarchy-sketch"
+conflicts = ["sketch"]
 qt = true
 depends = ["poppler-utils"]
 description = "Standalone canvas, image, and PDF annotator for Omarchy"
