@@ -1,5 +1,5 @@
 ---
-name: Run as root
+name: run as root
 description:
   Run commands as root/sudo on this Omarchy desktop through the Quickshell
   polkit password dialog. Use for package installs, systemctl, mounts, editing
