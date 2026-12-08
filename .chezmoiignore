@@ -8,6 +8,7 @@
 # Work-only toolchain and source-build configuration.
 .config/xdg-terminals.list
 .config/omarchy-ubuntu
+.config/autostart/update-notifier.desktop
 .mise.toml
 {{- end }}
 
