@@ -33,8 +33,10 @@
 .local/**
 .ssh/**
 .config/AGENTS.md
+.config/autostart
 .config/cmakelintrc
 .config/cppman
+.config/autostart
 .config/environment.d
 .config/ghostty
 .config/hypr
@@ -69,6 +71,7 @@
 .local/bin/omarchy-agent-usage-update
 .local/bin/opencode-announce
 .local/bin/run-as-root
+.config/autostart
 .config/environment.d
 .config/ghostty
 .config/hypr
