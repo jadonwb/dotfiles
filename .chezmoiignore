@@ -36,7 +36,6 @@
 .config/autostart
 .config/cmakelintrc
 .config/cppman
-.config/autostart
 .config/environment.d
 .config/ghostty
 .config/hypr
