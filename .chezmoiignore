@@ -13,8 +13,9 @@
 {{- end }}
 
 {{- if not $isWindows }}
-# Windows-only scripts.
+# Windows-only scripts and AppData configs.
 .chezmoiscripts/*.ps1
+AppData/**
 {{- end }}
 
 {{- if $isWindows }}
