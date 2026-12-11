@@ -60,4 +60,6 @@ if o.dictation_installed() then
   if require("default.hypr.keyboard").altgr() then
     hl.unbind("ISO_Level3_Shift")
   end
+  hl.unbind("ALT + SPACE")
+  o.bind("ALT + D", "Toggle dictation", "omarchy-dictation toggle")
 end
