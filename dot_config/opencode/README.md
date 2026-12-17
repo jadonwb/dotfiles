@@ -4,6 +4,11 @@ UPDATEME
 
 ## Agents
 
+- `nvim` (`agents/nvim.md`) is a primary editor-native assistant for internal
+  Neovim sessions. It has exclusive default access to `nvim_control` (gated by
+  `plugins/nvim-bridge.ts` via the editor registry's `control_sessions`).
+  External sessions keep snippet/context sending and can opt into editor control
+  with `:NVAgent control on`.
 - `chat` is a second primary agent for everyday Q&A, research, brainstorming,
   and personal memory. Its permissions deny file edits, shell, and subagents,
   allowing only `websearch`, `webfetch`, `browse_*`, `pdf_*`, and `memory_*`.
