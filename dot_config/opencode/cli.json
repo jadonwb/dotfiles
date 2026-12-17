@@ -47,23 +47,6 @@
         "title": false
     },
     "plugins": [
-        "-opencode.btw",
-        {
-            "package": "./plugins/side-chat",
-            "options": {
-                "keys": {
-                    "ask": "alt+a",
-                    "toggle": "alt+l",
-                    "focus": "alt+f",
-                    "model": "alt+m",
-                    "resetWidth": "alt+0",
-                    "scrollUp": "alt+k",
-                    "scrollDown": "alt+j",
-                    "messagePrevious": "alt+shift+k",
-                    "messageNext": "alt+shift+j"
-                }
-            }
-        },
         {
             "package": "./plugins/worklog-panel",
             "options": {

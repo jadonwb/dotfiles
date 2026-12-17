@@ -10,6 +10,9 @@
 .config/opencode/plugins/bridge/contract.ts
 .config/opencode/plugins/bridge/index.ts
 .config/opencode/plugins/bridge/registry.ts
+.config/opencode/plugins/side-chat/README.md
+.config/opencode/plugins/side-chat/tsconfig.json
+.config/opencode/plugins/side-chat/tui.tsx
 .config/opencode/tests/artifacts/artifact-tools.test.mjs
 .config/opencode/tests/artifacts/project.test.mjs
 .config/opencode/tests/artifacts/store.test.mjs
