@@ -1,0 +1,11 @@
+[Unit]
+Description=Custom removable media mount for %I
+BindsTo=dev-%i.device
+After=dev-%i.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/removable-media-mount %I
+ExecStop=/usr/local/bin/removable-media-unmount %I
+TimeoutStopSec=30

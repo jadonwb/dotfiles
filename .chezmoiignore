@@ -89,7 +89,8 @@ AppData/**
 {{- end }}
 
 # global
-# repo-only setup notes and tests; tracked by git, never deployed
+# repo-only setup notes, archives, and tests; tracked by git, never deployed
+archive/
 docs/
 tests/
 .gitignore

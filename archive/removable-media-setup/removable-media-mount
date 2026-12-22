@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+USERNAME="jadon.brutcher"
+USER_UID="3240"
+USER_GID="3239"
+MEDIA_ROOT="/media/${USERNAME}"
+STATE_DIR="/run/removable-media"
+
+log() {
+    printf '%s\n' "$*"
+}
+
+require_block_device() {
+    local device="$1"
+    if [[ ! -b "$device" ]]; then
+        log "Device not found: ${device}"
+        exit 0
+    fi
+}
+
+load_metadata() {
+    local kname="$1"
+    local sys_path parent_sys
+
+    sys_path="/sys/class/block/${kname}"
+    if [[ ! -e "${sys_path}/partition" ]]; then
+        log "Skipping ${kname}: not a partition"
+        exit 0
+    fi
+
+    PARTITION_NUMBER="$(<"${sys_path}/partition")"
+    parent_sys="$(readlink -f "${sys_path}/..")"
+    PARENT_KNAME="$(basename "${parent_sys}")"
+    DEVICE="/dev/${kname}"
+    TARGET_NAME="$(label_or_device_name "$kname")"
+    TARGET_DIR="${MEDIA_ROOT}/${PARENT_KNAME}/${TARGET_NAME}"
+}
+
+label_or_device_name() {
+    local kname="$1"
+    local label
+
+    label="$(blkid -o value -s LABEL "/dev/${kname}" 2>/dev/null || true)"
+    if [[ -n "$label" ]]; then
+        label="${label//\//_}"
+        printf '%s' "$label"
+        return 0
+    fi
+
+    printf '%s' "$kname"
+}
+
+is_supported_removable_partition() {
+    local info rm hotplug tran
+
+    info="$(lsblk -ndo RM,HOTPLUG,TRAN "/dev/${PARENT_KNAME}" 2>/dev/null || true)"
+    if [[ -z "$info" ]]; then
+        return 1
+    fi
+
+    read -r rm hotplug tran <<<"$info"
+    if [[ "${rm}" == "1" || "${hotplug}" == "1" ]]; then
+        return 0
+    fi
+    if [[ "${tran:-}" == "usb" || "${tran:-}" == "mmc" ]]; then
+        return 0
+    fi
+    return 1
+}
+
+filesystem_type() {
+    blkid -o value -s TYPE "$DEVICE" 2>/dev/null || true
+}
+
+mount_options_for() {
+    local fstype="$1"
+    case "$fstype" in
+        vfat|msdos)
+            printf 'nosuid,nodev,noatime,uid=%s,gid=%s,umask=022,utf8=1,shortname=mixed,flush' "$USER_UID" "$USER_GID"
+            ;;
+        exfat)
+            printf 'nosuid,nodev,noatime,uid=%s,gid=%s,umask=022,iocharset=utf8' "$USER_UID" "$USER_GID"
+            ;;
+        ntfs|ntfs3)
+            printf 'nosuid,nodev,noatime,uid=%s,gid=%s,umask=022' "$USER_UID" "$USER_GID"
+            ;;
+        ext2|ext3|ext4|btrfs|xfs|f2fs)
+            printf 'nosuid,nodev,noatime'
+            ;;
+        iso9660|udf)
+            printf 'ro,nosuid,nodev,noatime'
+            ;;
+        *)
+            printf 'nosuid,nodev,noatime'
+            ;;
+    esac
+}
+
+write_state() {
+    mkdir -p "$STATE_DIR"
+    {
+        printf 'DEVICE=%q\n' "$DEVICE"
+        printf 'PARENT_KNAME=%q\n' "$PARENT_KNAME"
+        printf 'PARTITION_NUMBER=%q\n' "$PARTITION_NUMBER"
+        printf 'TARGET_NAME=%q\n' "$TARGET_NAME"
+        printf 'TARGET_DIR=%q\n' "$TARGET_DIR"
+    } >"${STATE_DIR}/${KNAME}.env"
+}
+
+main() {
+    KNAME="${1:?missing kernel device name}"
+    load_metadata "$KNAME"
+    require_block_device "$DEVICE"
+
+    if ! is_supported_removable_partition; then
+        log "Skipping ${KNAME}: parent ${PARENT_KNAME} is not removable/external"
+        exit 0
+    fi
+
+    local current_target fstype options
+    current_target="$(findmnt -rn -S "$DEVICE" -o TARGET 2>/dev/null || true)"
+    if [[ -n "$current_target" ]]; then
+        if [[ "$current_target" == "$TARGET_DIR" ]]; then
+            write_state
+            log "${DEVICE} already mounted on ${TARGET_DIR}"
+            exit 0
+        fi
+        log "Refusing to remount ${DEVICE}: already mounted on ${current_target}"
+        exit 1
+    fi
+
+    fstype="$(filesystem_type)"
+    if [[ -z "$fstype" ]]; then
+        log "Skipping ${DEVICE}: filesystem type could not be determined"
+        exit 0
+    fi
+
+    options="$(mount_options_for "$fstype")"
+    mkdir -p "$TARGET_DIR"
+    mount -t "$fstype" -o "$options" "$DEVICE" "$TARGET_DIR"
+    write_state
+    log "Mounted ${DEVICE} on ${TARGET_DIR} (${fstype})"
+}
+
+main "$@"

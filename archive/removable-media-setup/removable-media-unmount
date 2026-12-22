@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+USERNAME="jadon.brutcher"
+MEDIA_ROOT="/media/${USERNAME}"
+STATE_DIR="/run/removable-media"
+
+cleanup_dirs() {
+    local target_dir="$1"
+    local parent_kname="$2"
+    local parent_dir="${MEDIA_ROOT}/${parent_kname}"
+
+    if [[ -n "$target_dir" && -d "$target_dir" ]]; then
+        rmdir "$target_dir" 2>/dev/null || true
+    fi
+    if [[ -d "$parent_dir" ]]; then
+        rmdir "$parent_dir" 2>/dev/null || true
+    fi
+}
+
+load_state() {
+    local state_file="$1"
+    if [[ -f "$state_file" ]]; then
+        # shellcheck disable=SC1090
+        source "$state_file"
+    fi
+}
+
+main() {
+    local kname state_file device target_dir parent_kname
+    kname="${1:?missing kernel device name}"
+    state_file="${STATE_DIR}/${kname}.env"
+    device="/dev/${kname}"
+    target_dir=""
+    parent_kname=""
+
+    load_state "$state_file"
+
+    target_dir="${TARGET_DIR:-$target_dir}"
+    parent_kname="${PARENT_KNAME:-$parent_kname}"
+
+    if [[ -z "$target_dir" && -e "/sys/class/block/${kname}/partition" ]]; then
+        local parent_sys label
+        parent_sys="$(readlink -f "/sys/class/block/${kname}/..")"
+        parent_kname="$(basename "$parent_sys")"
+        label="$(blkid -o value -s LABEL "$device" 2>/dev/null || true)"
+        if [[ -n "$label" ]]; then
+            label="${label//\//_}"
+            target_dir="${MEDIA_ROOT}/${parent_kname}/${label}"
+        else
+            target_dir="${MEDIA_ROOT}/${parent_kname}/${kname}"
+        fi
+    fi
+
+    if [[ -n "$target_dir" && "$(findmnt -rn -T "$target_dir" -o TARGET 2>/dev/null || true)" == "$target_dir" ]]; then
+        umount "$target_dir"
+    elif [[ -b "$device" ]]; then
+        local mounted_target
+        mounted_target="$(findmnt -rn -S "$device" -o TARGET 2>/dev/null || true)"
+        if [[ -n "$mounted_target" ]]; then
+            umount "$mounted_target"
+            target_dir="$mounted_target"
+        fi
+    fi
+
+    if [[ -n "$parent_kname" ]]; then
+        cleanup_dirs "$target_dir" "$parent_kname"
+    elif [[ -n "$target_dir" && -d "$target_dir" ]]; then
+        rmdir "$target_dir" 2>/dev/null || true
+    fi
+
+    rm -f "$state_file"
+}
+
+main "$@"
