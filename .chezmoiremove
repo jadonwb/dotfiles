@@ -52,6 +52,9 @@
 # Retired agy-acp OpenCode plugin.
 .config/opencode/plugins/agy-acp
 
+# Retired monolithic nvim-bridge plugin (split into plugins/nvim-bridge/).
+.config/opencode/plugins/nvim-bridge.ts
+
 # Retired cppman.cfg
 .config/cppman
 
