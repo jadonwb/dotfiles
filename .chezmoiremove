@@ -13,6 +13,7 @@
 .config/opencode/plugins/side-chat/README.md
 .config/opencode/plugins/side-chat/tsconfig.json
 .config/opencode/plugins/side-chat/tui.tsx
+.config/opencode/plugins/system-prompt/index.tsx
 .config/opencode/tests/artifacts/artifact-tools.test.mjs
 .config/opencode/tests/artifacts/project.test.mjs
 .config/opencode/tests/artifacts/store.test.mjs
@@ -21,6 +22,8 @@
 .config/opencode/prompts/chat.md
 .config/opencode/prompts/lead.md
 .config/opencode/prompts/worker.md
+.config/opencode/prompts/build.md
+.config/opencode/prompts/plan.md
 .config/opencode/agents/chat.md
 .config/opencode/agents/lead.md
 .config/opencode/agents/worker.md
