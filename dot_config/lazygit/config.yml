@@ -1,7 +1,6 @@
 git:
   ignoreWhitespaceInDiffView: true
   autoStageResolvedConflicts: false
-  log:
-    order: default
+  log: {}
 promptToReturnFromSubprocess: false
 notARepository: skip
